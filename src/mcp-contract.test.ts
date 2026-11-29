@@ -98,7 +98,7 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
         properties: Record<string, { enum?: string[] }>;
       }
     ).properties.action?.enum,
-    ["list", "pages"],
+    ["list", "pages", "datasets"],
   );
   // The list filters: a parse status (waiting: none yet) and a part of the name.
   assert.deepEqual(
@@ -308,7 +308,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "304c745619eab5cb8f35d1d7587b09841996d30d37d6cf55ec4f79dfdca56aa5",
+    "06693a903942a3c6336be101d2ff0e3282f0d89d3b3384e0cace96709c13dde5",
   );
   await client.close();
 });
