@@ -4,6 +4,50 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+## 0.20.0 (2026-11-29)
+
+- The package requires `@littlebigbrain/client` `^0.37.0`, the first client with
+  box experiments and dataset labels.
+
+- `lbb_evals_manage` `datasets_labels` (`id`, `labels`, optionally `rename`) sets a boxes
+  dataset's labels: the full new ordered list, and a rename. A label has an id that
+  does not change (`install.label_ids`), so a rename, a reorder or a new label is one
+  graph commit that rewrites no box, and no box experiment arm changes its scores. A
+  label in use is refused with its count.
+
+- `lbb_evals_manage` gives verdicts to the predictions of a box experiment's arms:
+  `box_experiments_verdict` (`id`, `arm_name`, `item`, `n`, `verdict` = right or
+  wrong, optionally `fix` = box or label) writes one; in `lbb_evals`,
+  `box_experiment_verdicts` reads them by page, and `box_experiment_predictions` lists an arm's
+  predictions on one image with the place `n` a verdict names. `right` on a
+  prediction that matches no label also adds its box to the labels.
+
+- `lbb_evals` reads a `boxes` dataset by page: `datasets_get` takes `limit` and
+  `cursor` and answers `next_cursor`. `datasets_item` (`id`, `item` = the item's
+  name, optionally `as_of_commit_seq`) reads one item with its boxes and who
+  saved each, as an earlier save left it. `lbb_files` `list` takes `dataset` (a
+  boxes dataset, `ds_…`) and answers each file's place in it, and the new
+  action `datasets` (`sha256` or `name`) lists the boxes datasets that hold one
+  file.
+
+- `lbb_evals` and `lbb_evals_manage` take box experiments: models' uploaded
+  predictions on a `boxes` dataset, scored on the server.
+  `box_experiments_create` (`dataset`, `arms`, `name`, `matching`) makes
+  one, and `box_experiments_add_arm` (`id`, `arm`) adds an arm (both in
+  `lbb_evals_manage`). An arm is
+  `{name, predictions, format, model, params}`: `predictions` is the SHA-256 of
+  an uploaded file, or, on the MCP server you run on your machine (stdio), a
+  local file path that the server uploads first. `format` is `coco_results` or
+  `jsonl`, and defaults from a local file's extension.
+  `box_experiment` (`id`, `baseline`) reads the report, as a leaderboard with
+  the figures per arm and label, the error types, the best threshold and each
+  arm's F1 difference against the baseline with its 95% interval
+  (`detail=full` adds the whole report). `box_experiments` lists them.
+  Every answer has `console`, the console path of the experiment. A server from
+  before this change answers 404.
+- `buildLbbServer` takes the option `localFiles`; the stdio server sets it.
+- `datasets_create` says it makes a `values` dataset (500 items at most); a
+  `boxes` dataset keeps its items in the graph, with no limit of items.
 - **Breaking:** `lbb_evals` now only reads. Its write actions moved to the new
   tool `lbb_evals_manage`: `label`, `judge`, `golden`, `accept`, `delete`, `run`,
   `run_answers`, `review_check`, `diagnose`, `answer_tests_create`,

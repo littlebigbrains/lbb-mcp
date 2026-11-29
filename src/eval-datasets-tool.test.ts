@@ -215,6 +215,90 @@ function errorOf(result: Awaited<ReturnType<Client["callTool"]>>) {
   ).error;
 }
 
+test("lbb_evals sets the labels of a boxes dataset, with a rename only when it has one", async () => {
+  const { client, last } = await setup({ id: "ds_1", object: "eval_dataset" });
+  try {
+    await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: {
+        action: "datasets_labels",
+        id: "ds_1",
+        labels: ["portal", "window"],
+        rename: { door: "portal" },
+      },
+    });
+    let call = last();
+    assert.equal(call.method, "POST");
+    assert.equal(call.path, "/v1/evals/datasets/labels");
+    assert.deepEqual(call.query, { graph: "g", id: "ds_1" });
+    assert.deepEqual(call.body, {
+      labels: ["portal", "window"],
+      rename: { door: "portal" },
+    });
+    assert.match(call.key ?? "", /^eval-datasets\.labels:/);
+    await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: { action: "datasets_labels", id: "ds_1", labels: ["door"] },
+    });
+    call = last();
+    assert.deepEqual(call.body, { labels: ["door"] });
+    const refused = await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: { action: "datasets_labels", id: "ds_1" },
+    });
+    assert.equal(refused.isError, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test("lbb_evals reads a boxes dataset by page and one item with its history", async () => {
+  const { client, last } = await setup({ id: "ds_1", object: "eval_dataset" });
+  try {
+    await client.callTool({
+      name: "lbb_evals",
+      arguments: {
+        action: "datasets_get",
+        id: "ds_1",
+        limit: 50,
+        cursor: "1:https://x/e/1",
+      },
+    });
+    assert.deepEqual(
+      [last().method, last().path, last().query],
+      [
+        "GET",
+        "/v1/evals/datasets/get",
+        { graph: "g", id: "ds_1", limit: "50", cursor: "1:https://x/e/1" },
+      ],
+    );
+    await client.callTool({
+      name: "lbb_evals",
+      arguments: {
+        action: "datasets_item",
+        id: "ds_1",
+        item: "plan-1",
+        as_of_commit_seq: 12,
+      },
+    });
+    assert.deepEqual(
+      [last().method, last().path, last().query],
+      [
+        "GET",
+        "/v1/evals/datasets/item",
+        { graph: "g", id: "ds_1", name: "plan-1", as_of_commit_seq: "12" },
+      ],
+    );
+    const refused = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "datasets_item", id: "ds_1" },
+    });
+    assert.equal(refused.isError, true);
+  } finally {
+    await client.close();
+  }
+});
+
 test("lbb_evals_delete names the dataset and its items, and deletes it once the person approves", async () => {
   const { client, calls, asked } = await deleteSetup({
     action: "accept",

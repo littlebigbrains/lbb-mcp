@@ -793,6 +793,68 @@ export const experimentArmSchema = z
   })
   .strict();
 
+/** One arm of a box experiment: a model's predictions file and its settings. */
+export const boxArmSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(100)
+      .describe("The arm's name, unique in the experiment"),
+    predictions: z
+      .string()
+      .min(1)
+      .describe(
+        "The SHA-256 of a file of the graph that holds the predictions (64 lowercase hex characters). On an MCP server you run on your machine, a local file path also works: the server uploads it first.",
+      ),
+    format: z
+      .enum(["coco_results", "jsonl"])
+      .optional()
+      .describe(
+        "coco_results or jsonl. Default for a local path: from its extension (.jsonl or .ndjson: jsonl; .json: coco_results). Required with a SHA-256.",
+      ),
+    model: z
+      .string()
+      .max(200)
+      .optional()
+      .describe("The model and its checkpoint, free text"),
+    params: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe(
+        "The settings the predictions were made with: at most 50 entries",
+      ),
+  })
+  .strict();
+
+/** The matching rule of a box experiment; a field left out keeps its default. */
+export const boxMatchingSchema = z
+  .object({
+    iou: z
+      .number()
+      .gt(0)
+      .max(1)
+      .optional()
+      .describe("A match needs this IoU or more (default 0.3)"),
+    centre_scale: z
+      .number()
+      .min(0)
+      .max(10)
+      .optional()
+      .describe(
+        "A prediction also matches a reference whose box, scaled by this, holds its centre (default 1.5; 0 turns it off)",
+      ),
+    confidence: z
+      .number()
+      .min(0)
+      .max(1)
+      .optional()
+      .describe(
+        "Predictions below this confidence are not counted (default 0.5)",
+      ),
+  })
+  .strict();
+
 export const inspectInputSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("guide"), ...readScope }).strict(),
   z
