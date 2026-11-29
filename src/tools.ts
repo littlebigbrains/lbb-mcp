@@ -34,6 +34,12 @@ import {
   shapesRejectMessage,
   toolHost,
 } from "./approval.js";
+import {
+  BOX_EXPERIMENTS_PAGE_MAX,
+  boxExperimentAction,
+  boxExperimentsPage,
+  boxVerdictAction,
+} from "./eval-box-experiments-tool.js";
 import { queryTiming, type LbbServerOptions } from "./query-observer.js";
 import {
   DESTRUCTIVE,
@@ -44,6 +50,8 @@ import {
   configureWireSchema,
   detailSchema,
   entityEmbeddingSchema,
+  boxArmSchema,
+  boxMatchingSchema,
   evalDatasetItemSchema,
   experimentArmSchema,
   evalLabelItemSchema,
@@ -154,9 +162,14 @@ const EVALS_READ_ACTIONS = [
   "datasets_export",
   "datasets_coco",
   "datasets_image",
+  "datasets_item",
   "experiments",
   "experiment",
   "experiments_estimate",
+  "box_experiments",
+  "box_experiment",
+  "box_experiment_verdicts",
+  "box_experiment_predictions",
 ] as const;
 const EVALS_WRITE_ACTIONS = [
   "label",
@@ -172,8 +185,12 @@ const EVALS_WRITE_ACTIONS = [
   "answer_tests_cancel",
   "datasets_create",
   "datasets_items",
+  "datasets_labels",
   "experiments_create",
   "experiments_cancel",
+  "box_experiments_create",
+  "box_experiments_add_arm",
+  "box_experiments_verdict",
 ] as const;
 
 export function registerLbbTools(
@@ -2061,7 +2078,7 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "label: the result id (a hit's `id`, or an item id from trace) to label with `valid`. datasets_image: the image's file_name (the item's name).",
+              "label: the result id (a hit's `id`, or an item id from trace) to label with `valid`. datasets_image, datasets_item: the image's file_name (the item's name).",
             ),
           valid: z
             .boolean()
@@ -2073,7 +2090,7 @@ export function registerLbbTools(
             .array(z.union([evalLabelItemSchema, evalDatasetItemSchema]))
             .optional()
             .describe(
-              "label: several results at once, each {id, valid, note}. datasets_create, datasets_items: the examples, at most 500, each {name, text, values, leave_out, iri, case}; values and leave_out hold {property, value, accept, stated, quote, reason, source}; source says which person's answer gave a label (kind test or review, id, at): send it back as read, or leave it out.",
+              "label: several results at once, each {id, valid, note}. datasets_create, datasets_items: the examples of a values dataset, at most 500, each {name, text, values, leave_out, iri, case}; values and leave_out hold {property, value, accept, stated, quote, reason, source}; source says which person's answer gave a label (kind test or review, id, at): send it back as read, or leave it out.",
             ),
           by: z
             .string()
@@ -2210,7 +2227,7 @@ export function registerLbbTools(
             .enum(["right", "partly", "wrong"])
             .optional()
             .describe(
-              "checks: only the checks whose ground truth has this verdict. review_check with agree=false: the right verdict.",
+              "checks: only the checks whose ground truth has this verdict. review_check with agree=false: the right verdict. box_experiments_verdict: right or wrong (partly is refused); box_experiment_verdicts: only the verdicts of this value.",
             ),
           reviewed: z
             .boolean()
@@ -2251,7 +2268,7 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "datasets_get, datasets_export, datasets_coco, datasets_image, datasets_items: the dataset's id (ds_…). experiment, experiments_cancel: the experiment's id (exp_…). answer_test, answer_tests_cancel: the test's id (atest_…).",
+              "datasets_get, datasets_export, datasets_coco, datasets_image, datasets_item, datasets_items, datasets_labels: the dataset's id (ds_…). experiment, experiments_cancel, box_experiment, box_experiments_add_arm: the experiment's id (exp_…). answer_test, answer_tests_cancel: the test's id (atest_…).",
             ),
           step: z
             .number()
@@ -2294,7 +2311,47 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "datasets, experiments: the next_cursor of the page before.",
+              "datasets, datasets_get, experiments, box_experiments: the next_cursor of the page before.",
+            ),
+          as_of_commit_seq: z
+            .number()
+            .int()
+            .nonnegative()
+            .optional()
+            .describe(
+              "datasets_item: the graph commit to read the item at (the commit_seq of a save).",
+            ),
+          labels: z
+            .array(z.string())
+            .optional()
+            .describe(
+              "datasets_labels: the full new ordered list of a boxes dataset's labels (1 to 64, each 1 to 64 characters, no duplicates); the order is what the number keys 1 to 9 pick.",
+            ),
+          rename: z
+            .record(z.string(), z.string())
+            .optional()
+            .describe(
+              "datasets_labels: old label to new name. Each new name is in labels and no label has it yet; each old name is a label and is not in labels. A label keeps its id, and no box is rewritten.",
+            ),
+          arm_name: z
+            .string()
+            .optional()
+            .describe(
+              "box_experiments_verdict, box_experiment_predictions: the arm's name. box_experiment_verdicts: only the verdicts on this arm.",
+            ),
+          n: z
+            .number()
+            .int()
+            .nonnegative()
+            .optional()
+            .describe(
+              "box_experiments_verdict: the prediction's place among the arm's predictions for the image, from 0 (box_experiment_predictions lists them).",
+            ),
+          fix: z
+            .enum(["none", "box", "label"])
+            .optional()
+            .describe(
+              "box_experiments_verdict with right: box moves the label box the prediction overlaps best to the prediction's coordinates, label gives that box the prediction's label. Default none.",
             ),
           workflow: z
             .string()
@@ -2306,12 +2363,36 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "experiments_estimate, experiments_create: the dataset (ds_…) whose items both arms run. experiments: only the experiments on this dataset.",
+              "experiments_estimate, experiments_create: the dataset (ds_…) whose items both arms run. box_experiments_create: the dataset (ds_…, kind boxes) the arms are scored on. experiments, box_experiments: only the experiments on this dataset.",
             ),
           b: experimentArmSchema
             .optional()
             .describe(
               "experiments_estimate, experiments_create: what B changes in A: {model: {use, model: {provider, model, effort}}} or {revision}, not both.",
+            ),
+          arms: z
+            .array(boxArmSchema)
+            .min(1)
+            .max(20)
+            .optional()
+            .describe(
+              "box_experiments_create: one to 20 arms, each {name, predictions, format, model, params}: a model's predictions file.",
+            ),
+          arm: boxArmSchema
+            .optional()
+            .describe(
+              "box_experiments_add_arm: the arm to add (an experiment holds 20 at most).",
+            ),
+          matching: boxMatchingSchema
+            .optional()
+            .describe(
+              "box_experiments_create: the matching rule, {iou, centre_scale, confidence}; defaults 0.3, 1.5 and 0.5.",
+            ),
+          baseline: z
+            .string()
+            .optional()
+            .describe(
+              "box_experiment: the name of the arm the others are compared with (default: the first arm).",
             ),
           max_items: z
             .number()
@@ -2337,7 +2418,9 @@ export function registerLbbTools(
           name: z
             .string()
             .optional()
-            .describe("datasets_create: the dataset's name."),
+            .describe(
+              "datasets_create: the dataset's name. box_experiments_create: the experiment's name (default: the dataset's).",
+            ),
           kind: z
             .enum(["values"])
             .optional()
@@ -2408,9 +2491,19 @@ export function registerLbbTools(
         reference,
         id,
         cursor,
+        as_of_commit_seq,
+        arm_name,
+        n,
+        fix,
+        labels,
+        rename,
         workflow,
         dataset,
         b,
+        arms,
+        arm,
+        matching,
+        baseline,
         max_items,
         max_cost_usd,
         step,
@@ -2442,6 +2535,44 @@ export function registerLbbTools(
                 limit: pageSize,
                 cursor,
               }),
+          );
+        }
+        if (action === "box_experiments") {
+          const target = scoped(client, graph);
+          return runPage(
+            client,
+            "lbb_evals.box_experiments",
+            detail,
+            pageLimit(detail, limit, BOX_EXPERIMENTS_PAGE_MAX),
+            (pageSize) =>
+              boxExperimentsPage(target, { dataset, cursor }, pageSize),
+          );
+        }
+        if (
+          action === "box_experiment" ||
+          action === "box_experiments_create" ||
+          action === "box_experiments_add_arm"
+        ) {
+          return boxExperimentAction(
+            client,
+            scoped(client, graph),
+            options.localFiles === true,
+            action,
+            { id, dataset, name, matching, arms, arm, baseline },
+            detail,
+          );
+        }
+        if (
+          action === "box_experiments_verdict" ||
+          action === "box_experiment_verdicts" ||
+          action === "box_experiment_predictions"
+        ) {
+          return boxVerdictAction(
+            client,
+            scoped(client, graph),
+            action,
+            { id, arm_name, item, n, verdict, fix, limit, cursor },
+            detail,
           );
         }
         if (action === "datasets") {
@@ -2593,7 +2724,31 @@ export function registerLbbTools(
               if (!call_id) throw new Error("diagnosis requires call_id");
               return target.checks.diagnosis(call_id);
             case "datasets_get":
-              return target.evals.datasets.get(datasetId(id));
+              return target.evals.datasets.get(datasetId(id), {
+                ...(limit ? { limit } : {}),
+                ...(cursor ? { cursor } : {}),
+              });
+            case "datasets_labels": {
+              if (!labels?.length)
+                throw new Error(
+                  "datasets_labels requires labels, the full new ordered list",
+                );
+              return target.evals.datasets.setLabels(
+                datasetId(id),
+                labels,
+                rename,
+              );
+            }
+            case "datasets_item":
+              if (!item)
+                throw new Error("datasets_item requires item: the item's name");
+              return target.evals.datasets.item(
+                datasetId(id),
+                { name: item },
+                as_of_commit_seq !== undefined
+                  ? { asOfCommitSeq: as_of_commit_seq }
+                  : {},
+              );
             case "datasets_export":
               return target.evals.datasets.export(datasetId(id));
             case "datasets_coco": {
@@ -2696,13 +2851,13 @@ export function registerLbbTools(
   };
   registerEvals(
     "lbb_evals",
-    "Read managed evals: ground truth for the questions an app asks and the searches it runs. The writes (labels, goldens, runs, reviews, diagnoses, answer tests, datasets, experiments) are in lbb_evals_manage. A query run with `request` (lbb_query, also mode=question) records a trace: the question, the query that answered it, the type of that query (`query_type`: sparql, hybrid = search by meaning with conditions, search = search by meaning alone) and one item per result (hit or row); trace reads it back with the item ids. summary, traces, goldens, results, and settings read state; results with runner reads the runs that run_answers sent. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. Model checks: a judge model checks a sample of the model calls LBB makes for the graph (rerank, route, ask = the answer of a question, rewrite, fit, propose, label). checks_summary reads a month per job and model (checks, score, right, partly, wrong, reviews) and the judge's agreement with people; checks lists the month's checks, newest first, with the judge's verdict, score and reason and the ground truth (`truth`). diagnosis reads the stored result of a diagnose (call_id): outcome, summary, next_steps and evidence. Answer tests check a change before anyone applies it. answer_tests lists them (call_id: one call's); answer_test (id, atest_…) reads one; answer_tests_estimate shows the cost of one with the same arguments as answer_tests_create: show the user the figures before anyone starts it. Poll answer_test (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. Datasets: named sets of examples with the outputs a correct run gives, which workflow tests and template evals share. The kind values holds per item an input text (name, text, iri), the property values a correct run writes (values) and those it must leave out (leave_out). datasets lists the graph's datasets, newest first, without their items (one page with next_cursor); datasets_get reads one (id) with its items; datasets_export returns it as a template's samples, records (records.json) and expected (expected.json). The kind boxes holds images with labelled boxes: per item a file (the SHA-256 of an image file of the graph), width, height, boxes and ignore regions ({label, box: [x0, y0, x1, y1]} in pixels), labels (the labels it is labelled for) and status (todo, done, skipped; score done items only). datasets_coco summarises a boxes dataset in the COCO object detection format (counts per label and status, a sample of images with their boxes, the COCO file when it fits) and gives the commands that write the whole dataset with its images to a folder for an experiment: run fetch.python (the Python SDK's download) or fetch.curl in the user's shell, not through this tool. datasets_image shows one image (id, item = its file_name) with its boxes. Experiments: two configurations of a workflow, A and B, on the items of a dataset, with the difference of B against A and its 95% interval. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. experiments_estimate shows the cost first (items, the cost of both arms, the limit, the budget left): show the user the figures before anyone starts one. experiment (id) reads one: read report.delta with ci_low and ci_high (outcome too_few under 10 items, else better, worse or same) and the item rows. experiments lists them (workflow, dataset, status, one page with next_cursor).",
+    "Read managed evals: ground truth for the questions an app asks and the searches it runs. The writes (labels, goldens, runs, reviews, diagnoses, answer tests, datasets, experiments) are in lbb_evals_manage. A query run with `request` (lbb_query, also mode=question) records a trace: the question, the query that answered it, the type of that query (`query_type`: sparql, hybrid = search by meaning with conditions, search = search by meaning alone) and one item per result (hit or row); trace reads it back with the item ids. summary, traces, goldens, results, and settings read state; results with runner reads the runs that run_answers sent. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. Model checks: a judge model checks a sample of the model calls LBB makes for the graph (rerank, route, ask = the answer of a question, rewrite, fit, propose, label). checks_summary reads a month per job and model (checks, score, right, partly, wrong, reviews) and the judge's agreement with people; checks lists the month's checks, newest first, with the judge's verdict, score and reason and the ground truth (`truth`). diagnosis reads the stored result of a diagnose (call_id): outcome, summary, next_steps and evidence. Answer tests check a change before anyone applies it. answer_tests lists them (call_id: one call's); answer_test (id, atest_…) reads one; answer_tests_estimate shows the cost of one with the same arguments as answer_tests_create: show the user the figures before anyone starts it. Poll answer_test (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. Datasets: named sets of examples with the outputs a correct run gives, which workflow tests and template evals share. The kind values holds per item an input text (name, text, iri), the property values a correct run writes (values) and those it must leave out (leave_out). datasets lists the graph's datasets, newest first, without their items (one page with next_cursor); datasets_get reads one (id) with its items (a boxes dataset keeps its items in the graph, so it answers one page: limit, 100 by default and at most 500, and cursor = the next_cursor of the page before); datasets_export returns it as a template's samples, records (records.json) and expected (expected.json). The kind boxes holds images with labelled boxes: per item a file (the SHA-256 of an image file of the graph), width, height, boxes and ignore regions ({label, box: [x0, y0, x1, y1]} in pixels), labels (the labels it is labelled for) and status (todo, done, skipped; score done items only). datasets_coco summarises a boxes dataset in the COCO object detection format (counts per label and status, a sample of images with their boxes, the COCO file when it fits) and gives the commands that write the whole dataset with its images to a folder for an experiment: run fetch.python (the Python SDK's download) or fetch.curl in the user's shell, not through this tool. datasets_image shows one image (id, item = its file_name) with its boxes. datasets_item reads one item (id, item = its name) with its boxes and who saved each; as_of_commit_seq reads it as the save at that graph commit left it, the history of an image. Experiments: two configurations of a workflow, A and B, on the items of a dataset, with the difference of B against A and its 95% interval. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. experiments_estimate shows the cost first (items, the cost of both arms, the limit, the budget left): show the user the figures before anyone starts one. experiment (id) reads one: read report.delta with ci_low and ci_high (outcome too_few under 10 items, else better, worse or same) and the item rows. experiments lists them (workflow, dataset, status, one page with next_cursor). Box experiments: models' uploaded predictions on a boxes dataset, scored on the server. A score spends no model budget and writes nothing to the graph. box_experiments lists them (dataset, one page with next_cursor). box_experiment (id, optionally baseline = the name of the arm the others are compared with, default the first) reads the report: per arm and label precision, recall and F1 with tp, fp and fn at matching.confidence, the error types (false positives: duplicate, localisation, class, background; misses: localisation, class, low_confidence, missed), the best threshold of a sweep, each arm's F1 minus the baseline's with a paired bootstrap 95% interval over the images (outcome better, worse or same; too_few under 10 images), and right_below_threshold, the verdicts right on predictions below the threshold. The best threshold was chosen on the scored items themselves, so say that its F1 is optimistic. The report follows the dataset's labels and counts only items with status done. detail=full adds the whole report with every sweep. A box experiment resolves an arm's labels with the dataset's current list: after a dataset label is renamed (lbb_evals_manage datasets_labels) a JSONL arm (label names) scores 0 on the new name until its predictions are uploaded again, and a coco_results arm (category ids, the label's place in the list) means other labels after a reorder or a removal. box_experiment_predictions (id, arm_name, item = the item's name or its file's SHA-256) lists an arm's predictions on one image with their place n, box, confidence and verdict. box_experiment_verdicts (id, optionally arm_name, item, verdict, one page with next_cursor) reads the verdicts people gave. Every answer has console, the console path of the experiment (#/evals/experiments/<id>): show it to the user. State which model and which dataset the figures are of.",
     EVALS_READ_ACTIONS,
     READ_ONLY,
   );
   registerEvals(
     "lbb_evals_manage",
-    "Write managed evals: ground truth for the questions an app asks and the searches it runs. The reads (summary, traces, goldens, results, checks, diagnoses, answer tests, datasets, experiments) are in lbb_evals. A query run with `request` (lbb_query, also mode=question) records a trace; label, judge and golden work on it. label has two forms. On a question's trace, valid alone judges the whole answer: valid=true makes the trace's query the golden query of the question; valid=false with sparql gives the right query, which becomes the golden query; valid=false alone marks the answer wrong; route with valid=true (or valid=false with sparql) names the route the question expects, and valid=true alone takes the trace's route. item + valid (or items) judges one result, a citation of the answer: the ground truth of the hits of a search by meaning, and a result marked wrong must not come back for any type. golden freezes a stored query or a search (every result it returns now is relevant). run checks every golden at the current commit: a question is asked again through the query rewriter, then the type of the query it wrote is compared with the expected type, its rows with the rows of the golden query at the same commit (`query_check`), and its results with the judged results, and the router's pick with the golden's route (route_check, which does not change the verdict); a search is done again; new results open a review trace. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. run_answers checks your own app's answers instead: ask each question golden's request with your own loop, then send answers=[{golden, sparql, route}] (route = the route of lbb_query mode=question with route mode, sparql absent for an unanswerable question, error for a failure); the server runs each query and checks it the same way, and the runs form the app's own series (runner; results with runner reads them). judge lets the platform's judge model (the hosted frontier model) label unlabeled results. accept (golden_id) accepts a golden; delete (golden_id) deletes one. Model checks: a judge model checks a sample of the model calls LBB makes for the graph. review_check records a person's review of one check (call_id): agree=true keeps the judge's verdict; agree=false with verdict (and an optional score, reference and note) corrects it. The review becomes the call's ground truth, so show the check to the user and review only what the user confirmed. diagnose finds why an answer of `ask` was weak (call_id) and what to do: at the commit the call read, the judge grades the entities the answer reached, the names the server linked and the hits of one search of the question over the graph. Read outcome first: missed (a relevant entity, best, the answer did not reach), broader_only (the closest match, used, is broader; next step accept_stand_in carries a drafted reference), answered_badly (the answer had relevant data and answered badly), not_in_graph. summary says it in a sentence and next_steps lists what to do (kind, text, iri): add_alias (alias holds the proposed label: the question's words for the entity), tune_search, add_instruction (note holds a drafted note for the Ask instructions, when no query searched by meaning), declare_embedding, accept_stand_in, add_data, keep_as_test, add_source. Show the user the summary and the next steps; act on one only when the user confirms. evidence holds every graded entity; notes holds linking_noise when a linked name is unrelated. It uses the judge and counts on the check budget. Answer tests check a change before anyone applies it: answer_tests_estimate (lbb_evals) shows the cost (call_id, and step = the index of a next step, or change = {kind: ask_rerank}, {kind: instructions, instructions: {id, version}} or {kind: alias, alias: {iri, label}}, or {kind: instructions, note} to test a note on a draft version, which the test makes and does not publish; guard questions answered right, 0 to 40, default 10; rewordings, default true; replays, default 2; max_cost_usd, default 15): show the user the figures, and start with answer_tests_create only what the user confirmed. A test runs as a workflow: arm A is Ask as it is, arm B is Ask with the change, both answer the question, its rewordings and the guard set, and the judge grades each answer. Poll answer_test (lbb_evals) (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. A step with no test yet fails with diagnosis_step_untestable. answer_tests_cancel stops one. A test changes nothing: the user applies the change with the write that sets it. Datasets: named sets of examples with the outputs a correct run gives, which workflow tests and template evals share. datasets_create makes one with name and items (at most 500), install (the settings it is graded with: each property's value type, units, context) and about, or from a workflow test's answers with source={kind: test, id}. datasets_items adds items to a dataset (id); an item with the name of one it holds replaces it. Delete a dataset with lbb_evals_delete, which asks the person first. A dataset ends with its graph. Experiments: two configurations of a workflow, A and B, on the items of a dataset. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. Each arm runs as a workflow test that writes nothing to the graph and spends model budget; each item is graded against the dataset's labels. experiments_estimate (lbb_evals) shows the cost first: show the user the figures, and start only what the user confirmed. experiments_create starts one (workflow, dataset, b, optionally max_items up to 200 and max_cost_usd up to 100, default 5); poll experiment (lbb_evals) until its status is done, failed or cancelled. experiments_cancel stops one, keeping what it compared. None of them changes the workflow or the graph. To use B, make the change with the experiment's id: lbb_model_choice_manage action=put_choice (or lbb_workflows_manage action=activate) with experiment, after the user confirmed; it fails with experiment_outdated when the workflow moved since.",
+    "Write managed evals: ground truth for the questions an app asks and the searches it runs. The reads (summary, traces, goldens, results, checks, diagnoses, answer tests, datasets, experiments) are in lbb_evals. A query run with `request` (lbb_query, also mode=question) records a trace; label, judge and golden work on it. label has two forms. On a question's trace, valid alone judges the whole answer: valid=true makes the trace's query the golden query of the question; valid=false with sparql gives the right query, which becomes the golden query; valid=false alone marks the answer wrong; route with valid=true (or valid=false with sparql) names the route the question expects, and valid=true alone takes the trace's route. item + valid (or items) judges one result, a citation of the answer: the ground truth of the hits of a search by meaning, and a result marked wrong must not come back for any type. golden freezes a stored query or a search (every result it returns now is relevant). run checks every golden at the current commit: a question is asked again through the query rewriter, then the type of the query it wrote is compared with the expected type, its rows with the rows of the golden query at the same commit (`query_check`), and its results with the judged results, and the router's pick with the golden's route (route_check, which does not change the verdict); a search is done again; new results open a review trace. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. run_answers checks your own app's answers instead: ask each question golden's request with your own loop, then send answers=[{golden, sparql, route}] (route = the route of lbb_query mode=question with route mode, sparql absent for an unanswerable question, error for a failure); the server runs each query and checks it the same way, and the runs form the app's own series (runner; results with runner reads them). judge lets the platform's judge model (the hosted frontier model) label unlabeled results. accept (golden_id) accepts a golden; delete (golden_id) deletes one. Model checks: a judge model checks a sample of the model calls LBB makes for the graph. review_check records a person's review of one check (call_id): agree=true keeps the judge's verdict; agree=false with verdict (and an optional score, reference and note) corrects it. The review becomes the call's ground truth, so show the check to the user and review only what the user confirmed. diagnose finds why an answer of `ask` was weak (call_id) and what to do: at the commit the call read, the judge grades the entities the answer reached, the names the server linked and the hits of one search of the question over the graph. Read outcome first: missed (a relevant entity, best, the answer did not reach), broader_only (the closest match, used, is broader; next step accept_stand_in carries a drafted reference), answered_badly (the answer had relevant data and answered badly), not_in_graph. summary says it in a sentence and next_steps lists what to do (kind, text, iri): add_alias (alias holds the proposed label: the question's words for the entity), tune_search, add_instruction (note holds a drafted note for the Ask instructions, when no query searched by meaning), declare_embedding, accept_stand_in, add_data, keep_as_test, add_source. Show the user the summary and the next steps; act on one only when the user confirms. evidence holds every graded entity; notes holds linking_noise when a linked name is unrelated. It uses the judge and counts on the check budget. Answer tests check a change before anyone applies it: answer_tests_estimate (lbb_evals) shows the cost (call_id, and step = the index of a next step, or change = {kind: ask_rerank}, {kind: instructions, instructions: {id, version}} or {kind: alias, alias: {iri, label}}, or {kind: instructions, note} to test a note on a draft version, which the test makes and does not publish; guard questions answered right, 0 to 40, default 10; rewordings, default true; replays, default 2; max_cost_usd, default 15): show the user the figures, and start with answer_tests_create only what the user confirmed. A test runs as a workflow: arm A is Ask as it is, arm B is Ask with the change, both answer the question, its rewordings and the guard set, and the judge grades each answer. Poll answer_test (lbb_evals) (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. A step with no test yet fails with diagnosis_step_untestable. answer_tests_cancel stops one. A test changes nothing: the user applies the change with the write that sets it. Datasets: named sets of examples with the outputs a correct run gives, which workflow tests and template evals share. datasets_create makes a values dataset with name and items (at most 500), install (the settings it is graded with: each property's value type, units, context) and about, or from a workflow test's answers with source={kind: test, id}. datasets_items adds items to a dataset (id); an item with the name of one it holds replaces it. datasets_labels (id, labels, optionally rename = {old: new}) sets a boxes dataset's labels: labels is the full new ordered list. Each label has an id that does not change (install.label_ids), so a rename, a reorder or a new label is one graph commit that rewrites no box. Each new name in rename is in labels and no label has it yet; each old name is a label and is not in labels. A label in neither that boxes or items still use is refused with eval_dataset_label_in_use and its count, so show the user the count and ask before you remove the boxes. A change of the labels changes no score of a box experiment: an arm keeps what its file's labels meant when it was added. Delete a dataset with lbb_evals_delete, which asks the person first. A dataset ends with its graph. Experiments: two configurations of a workflow, A and B, on the items of a dataset. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. Each arm runs as a workflow test that writes nothing to the graph and spends model budget; each item is graded against the dataset's labels. experiments_estimate (lbb_evals) shows the cost first: show the user the figures, and start only what the user confirmed. experiments_create starts one (workflow, dataset, b, optionally max_items up to 200 and max_cost_usd up to 100, default 5); poll experiment (lbb_evals) until its status is done, failed or cancelled. experiments_cancel stops one, keeping what it compared. None of them changes the workflow or the graph. To use B, make the change with the experiment's id: lbb_model_choice_manage action=put_choice (or lbb_workflows_manage action=activate) with experiment, after the user confirmed; it fails with experiment_outdated when the workflow moved since. Box experiments: box_experiments_create makes one (dataset, arms: one to 20 of {name, predictions, format, model, params}, optionally name and matching {iou 0.3, centre_scale 1.5, confidence 0.5}). An arm's predictions is the SHA-256 of an uploaded file of the graph, in format coco_results (a JSON array of {image_id, category_id, bbox: [x, y, width, height], score}, with the ids of datasets_coco in lbb_evals: image_id is the place of the item among the dataset's items, from 1, and category_id the label's id, install.label_ids of the dataset) or jsonl (one {image, boxes: [{label, box: [x0, y0, x1, y1], conf}]} per line, image = the item's name). On an MCP server you run on your machine, predictions may be a local file path: it is uploaded first, and format follows its extension. box_experiments_add_arm adds one arm (id, arm). The scores are read with box_experiment (lbb_evals). box_experiments_verdict (id, arm_name, item, n, verdict = right or wrong, optionally fix) gives one verdict on a prediction, in one graph commit: right on a prediction that matches no label box also adds its box to the item's labels (label_change added), so the report counts it; fix = box moves the label box the prediction overlaps best to the prediction's coordinates, fix = label gives that box the prediction's label (moved, relabelled); a prediction below matching.confidence changes no label and takes no fix; wrong stores only the verdict. A later verdict on the same prediction replaces the earlier. Show the user the prediction and ask before you give a verdict: it changes the labels the scores follow.",
     EVALS_WRITE_ACTIONS,
     { ...MUTATING, destructiveHint: true },
   );

@@ -55,7 +55,7 @@ async function main(): Promise<void> {
         graph: process.env.LBB_GRAPH,
       })
     : unconfiguredClient();
-  const server = buildLbbServer(client);
+  const server = buildLbbServer(client, { localFiles: true });
   await server.connect(new StdioServerTransport());
 }
 
