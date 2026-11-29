@@ -1,0 +1,26 @@
+{
+  "name": "little-big-brain",
+  "displayName": "Little Big Brain",
+  "icon": "assets/icon.png",
+  "version": "1.0.0",
+  "description": "Connect Claude to your Little Big Brain graph. Ask questions in plain words, search by meaning, add facts with their evidence, and trace any answer back to its source.",
+  "author": {
+    "name": "Little Big Brain",
+    "email": "hello@littlebigbrain.com",
+    "url": "https://littlebigbrain.com"
+  },
+  "homepage": "https://littlebigbrain.com",
+  "privacyPolicyUrl": "https://littlebigbrain.com/privacy.html",
+  "repository": "https://github.com/littlebigbrains/lbb-mcp",
+  "license": "Apache-2.0",
+  "keywords": [
+    "knowledge-graph",
+    "graph",
+    "sparql",
+    "rdf",
+    "ontology",
+    "semantic-search",
+    "temporal",
+    "provenance"
+  ]
+}

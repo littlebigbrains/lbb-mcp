@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "little-big-brain": {
+      "type": "http",
+      "url": "https://mcp.littlebigbrain.com"
+    }
+  }
+}
