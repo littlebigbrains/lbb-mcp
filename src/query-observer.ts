@@ -61,8 +61,8 @@ export interface LbbServerOptions {
   destructiveWithoutApproval?: "refuse" | "allow";
   /**
    * Register the sandbox tools (`lbb_sandboxes`, `lbb_sandboxes_manage`,
-   * `lbb_sandboxes_delete`). They work only against a server that runs a
-   * sandbox backend, which no hosted service does today. Default: on when the
+   * `lbb_sandboxes_delete`). They work only against a data plane that runs a
+   * sandbox backend; the hosted MCP endpoint sets it. Default: on when the
    * environment sets LBB_MCP_SANDBOXES=1, else off.
    */
   sandboxes?: boolean;
