@@ -67,6 +67,12 @@ export interface LbbServerOptions {
    */
   sandboxes?: boolean;
   /**
+   * Read a local file path for the files of a box experiment's arms and
+   * upload it. Only a server that runs on the user's machine (stdio) sets
+   * it: a hosted endpoint would read its own disk. Default: off.
+   */
+  localFiles?: boolean;
+  /**
    * Add an optional `environment` argument to every tool, described with
    * this text. The tool never sees it: the host that serves one URL for all
    * of a person's environments reads it from the request to pick the

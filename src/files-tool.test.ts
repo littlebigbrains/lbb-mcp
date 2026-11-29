@@ -307,6 +307,63 @@ test("lbb_files filters the list and its next repeats the filters", async () => 
   }
 });
 
+test("lbb_files lists a boxes dataset's files and a file's datasets", async () => {
+  const calls: Call[] = [];
+  const entry = {
+    sha256: SHA,
+    dataset: "ds_1",
+    name: "plans",
+    item: "plan-1",
+    status: "done",
+    boxes: 2,
+    ignore: 0,
+  };
+  const client = await connect(async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    if (input.includes("/v1/files/datasets"))
+      return ok({ object: "list", data: [entry] });
+    return ok({ files: [FILES.files[0]], datasets: [entry], next: "o:1" });
+  });
+  try {
+    const listed = payload(
+      await client.callTool({
+        name: "lbb_files",
+        arguments: { action: "list", dataset: "ds_1", detail: "full" },
+      }),
+    );
+    assert.match(
+      calls.at(-1)?.input ?? "",
+      /\/v1\/files\?graph=g&limit=50&dataset=ds_1$/,
+    );
+    const data = listed.data as {
+      files: unknown[];
+      datasets: Array<{ item: string; boxes: number }>;
+    };
+    assert.equal(data.datasets[0].item, "plan-1");
+    assert.equal(data.datasets[0].boxes, 2);
+    // The next call keeps the dataset filter.
+    assert.deepEqual(listed.next, {
+      action: "list",
+      dataset: "ds_1",
+      after: "o:1",
+    });
+    const of = payload(
+      await client.callTool({
+        name: "lbb_files",
+        arguments: { action: "datasets", sha256: SHA, detail: "full" },
+      }),
+    );
+    assert.match(
+      calls.at(-1)?.input ?? "",
+      new RegExp(`/v1/files/datasets\\?graph=g&sha256=${SHA}$`),
+    );
+    assert.equal((of.data as { data: unknown[] }).data.length, 1);
+    assert.match(String(of.summary), /is in 1 dataset$/);
+  } finally {
+    await client.close();
+  }
+});
+
 test("lbb_files pages finds a file by name beyond the newest files", async () => {
   const calls: Call[] = [];
   const older = {

@@ -141,7 +141,7 @@ async function fileSha(
       throw new Error("sha256 is 64 hexadecimal characters");
     return { sha256: args.sha256.trim().toLowerCase() };
   }
-  if (!args.name) throw new Error("pages needs sha256 or name");
+  if (!args.name) throw new Error("pages and datasets need sha256 or name");
   const filtered = await target.files.list({
     name: args.name,
     limit: FILES_PER_NAME_LOOKUP,
@@ -169,9 +169,9 @@ export function registerFilesTool(host: ToolHost, client: LbbClient): void {
     "lbb_files",
     {
       description:
-        "Files of the graph, read only. A file is a document the graph holds (its bytes and a Document entity). A generated file (one a workflow run wrote, or one a key kept from a sandbox workspace; it has an origin and an expires_at) has no Document and no Document IRI. It expires unless a person keeps it, so the list shows it only after that, and it is never evidence for a fact. The documents.parse workflow (lbb_workflows) reads the text layer of each PDF into pages with every line and its box. list shows 50 files a call, newest upload first, with their sha256, name, size, Document IRI and parse (status parsed, unsupported or failed, page_count); when more follow, next names the after of the next call (with the same filters). parse_status keeps the files of one parse status; waiting is a file not parsed yet. name keeps the files whose name holds a text, in any case. A filtered list reads the Documents of the published generation and names its commit (as_of_commit_seq). A file uploaded, renamed or parsed a moment ago can be missing from it until publication. pages reads parsed pages of one file (sha256, or name for an exact file name): from is the first 0-based page index (the page of a region and of a DocEntry or DocMention), to the page after the last one (default from+1). Each line comes as `<line id> [x0,y0,x1,y1] <text>`: the id is p<page number>-l<line number>, both from 1, and the box is normalized to the page (0 to 1, origin top left). contains keeps the lines that hold a text; max_lines caps the lines (default 200). When lines were left out, next names the from and line_offset of the next call. A file not parsed yet answers file_not_parsed.",
+        "Files of the graph, read only. A file is a document the graph holds (its bytes and a Document entity). A generated file (one a workflow run wrote, or one a key kept from a sandbox workspace; it has an origin and an expires_at) has no Document and no Document IRI. It expires unless a person keeps it, so the list shows it only after that, and it is never evidence for a fact. The documents.parse workflow (lbb_workflows) reads the text layer of each PDF into pages with every line and its box. list shows 50 files a call, newest upload first, with their sha256, name, size, Document IRI and parse (status parsed, unsupported or failed, page_count); when more follow, next names the after of the next call (with the same filters). parse_status keeps the files of one parse status; waiting is a file not parsed yet. name keeps the files whose name holds a text, in any case. A filtered list reads the Documents of the published generation and names its commit (as_of_commit_seq). A file uploaded, renamed or parsed a moment ago can be missing from it until publication. dataset (ds_…, a boxes dataset of lbb_evals) lists that dataset's files in the order of its items, each with its place in the dataset (datasets: the item's name, status and box count, in the same order as files); it takes no other filter. datasets lists the boxes datasets that hold one file (sha256, or name for an exact file name), newest first, with the item's status and box count. pages reads parsed pages of one file (sha256, or name for an exact file name): from is the first 0-based page index (the page of a region and of a DocEntry or DocMention), to the page after the last one (default from+1). Each line comes as `<line id> [x0,y0,x1,y1] <text>`: the id is p<page number>-l<line number>, both from 1, and the box is normalized to the page (0 to 1, origin top left). contains keeps the lines that hold a text; max_lines caps the lines (default 200). When lines were left out, next names the from and line_offset of the next call. A file not parsed yet answers file_not_parsed.",
       inputSchema: {
-        action: z.enum(["list", "pages"]),
+        action: z.enum(["list", "pages", "datasets"]),
         after: z
           .string()
           .optional()
@@ -184,15 +184,21 @@ export function registerFilesTool(host: ToolHost, client: LbbClient): void {
           .describe(
             "list: only the files of this parse status; waiting is a file not parsed yet.",
           ),
+        dataset: z
+          .string()
+          .optional()
+          .describe(
+            "list: only the files of this boxes dataset (ds_…), in the order of its items; each with its place in the dataset. No other filter with it.",
+          ),
         sha256: z
           .string()
           .optional()
-          .describe("pages: the file's SHA-256 (64 hex characters)."),
+          .describe("pages, datasets: the file's SHA-256 (64 hex characters)."),
         name: z
           .string()
           .optional()
           .describe(
-            "list: only the files whose name holds this text, in any case. pages: the file's exact name, when you do not have its sha256.",
+            "list: only the files whose name holds this text, in any case. pages, datasets: the file's exact name, when you do not have its sha256.",
           ),
         from: z
           .number()
@@ -243,6 +249,7 @@ export function registerFilesTool(host: ToolHost, client: LbbClient): void {
         const filters = {
           ...(args.parse_status ? { parse_status: args.parse_status } : {}),
           ...(args.name ? { name: args.name } : {}),
+          ...(args.dataset ? { dataset: args.dataset } : {}),
         };
         let next: string | undefined;
         return run(
@@ -255,10 +262,12 @@ export function registerFilesTool(host: ToolHost, client: LbbClient): void {
               ...(args.after ? { after: args.after } : {}),
               ...(args.parse_status ? { parseStatus: args.parse_status } : {}),
               ...(args.name ? { name: args.name } : {}),
+              ...(args.dataset ? { dataset: args.dataset } : {}),
             });
             next = page.next ?? undefined;
             return {
               files: page.files,
+              ...(page.datasets?.length ? { datasets: page.datasets } : {}),
               ...(page.as_of_commit_seq != null
                 ? { as_of_commit_seq: page.as_of_commit_seq }
                 : {}),
@@ -272,6 +281,20 @@ export function registerFilesTool(host: ToolHost, client: LbbClient): void {
                 }
               : {},
         );
+      }
+      if (args.action === "datasets") {
+        return (async () => {
+          try {
+            const file = await fileSha(target, args);
+            const answer = await target.files.datasets(file.sha256);
+            return toolResult({
+              summary: `${file.name ?? file.sha256.slice(0, 12)} is in ${answer.data.length} dataset${answer.data.length === 1 ? "" : "s"}`,
+              data: answer,
+            });
+          } catch (error) {
+            return errorResult(await enrichError(client, error));
+          }
+        })();
       }
       try {
         const file = await fileSha(target, args);
