@@ -4,6 +4,17 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- `lbb_evals` and `lbb_evals_manage` run models on rented GPUs for box experiments. In
+  `lbb_evals`: `gpus` (the GPU types, the live price in EUR an hour with VAT and the
+  stock of each region), `run_models` (the models an operator allows),
+  `box_run_estimate` (`dataset`, `run` = `{model, gpu, region}`: the seconds, a quote
+  that holds its price for 5 minutes and `max_eur`) and `box_run_logs` (`id`,
+  `arm_name`, optionally `cursor`). In `lbb_evals_manage`: `box_run_add` (`id`,
+  `arm_name`, `run`) adds an arm that runs a model and spends the customer's prepaid
+  balance, so the tool text tells the agent to show the estimate and start only what
+  the user confirmed; `box_run_cancel` (`id`, `arm_name`) stops one. An arm shows its
+  `status`, `reason` and `run`.
+
 ## 0.20.0 (2026-11-29)
 
 - The package requires `@littlebigbrain/client` `^0.37.0`, the first client with
