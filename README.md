@@ -200,7 +200,7 @@ sandboxes opens by invitation, and capacity is limited.
 tool with `sandbox_not_enabled` and runs nothing.
 
 The server registers the three sandbox tools only when `LBB_MCP_SANDBOXES=1` is set. They
-are off by default. The published package may not have them yet.
+are off by default. The hosted server at `https://mcp.littlebigbrain.com` has them.
 
 `lbb_sandboxes_manage` with `action: "run"` makes a sandbox, calls
 `run(input, config)` with the `code` and `input` you send, and destroys the sandbox when

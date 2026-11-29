@@ -32,9 +32,10 @@ export const SANDBOXES_SETTING = "LBB_MCP_SANDBOXES";
 
 /**
  * Whether the sandbox tools are registered: the `sandboxes` option, else the
- * environment setting `LBB_MCP_SANDBOXES=1`. They are off by default, because
- * they work only against a server that runs a sandbox backend, which is no
- * hosted service today.
+ * environment setting `LBB_MCP_SANDBOXES=1`. They are off by default for a
+ * server you run, because they work only against a data plane with a sandbox
+ * backend. The hosted MCP endpoint turns them on: eu1 runs sandboxes for
+ * every environment.
  */
 export function sandboxesEnabled(option?: boolean): boolean {
   if (option !== undefined) return option;
