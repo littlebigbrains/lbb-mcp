@@ -98,6 +98,10 @@ const READS = [
   "box_experiment",
   "box_experiment_predictions",
   "box_experiment_verdicts",
+  "gpus",
+  "run_models",
+  "box_run_estimate",
+  "box_run_logs",
 ];
 
 async function setup(reply: unknown, options?: Parameters<typeof connect>[1]) {
@@ -625,4 +629,112 @@ test("an experiment without a report has no leaderboard, and an arm without a sc
     false,
   );
   assert.deepEqual(gone.leaderboard, [{ arm: "D4", f1: 0.6154 }]);
+});
+
+test("lbb_evals lists the GPUs and the models, estimates a run, adds it, reads its log and cancels it", async () => {
+  const runArm = {
+    name: "rf-1",
+    format: "coco_results",
+    added: "2026-11-29T10:00:00.000000Z",
+    status: "starting",
+    run: {
+      model: "detector-a",
+      gpu: "fake-gpu-24",
+      region: "EU-RO-1",
+      quote: {
+        eur_per_hour: 0.7134,
+        locked_until: "2026-11-29T10:05:00.000000Z",
+      },
+      max_eur: 10,
+      max_minutes: 120,
+      reserved_eur: 1.43,
+    },
+  };
+  const { client, calls, last } = await setup({
+    ...EXPERIMENT,
+    arms: [...EXPERIMENT.arms, runArm],
+  });
+  try {
+    const run = { model: "detector-a", gpu: "fake-gpu-24", region: "EU-RO-1" };
+    for (const [action, path] of [
+      ["gpus", "/v1/compute/gpus"],
+      ["run_models", "/v1/evals/models"],
+    ] as const) {
+      const listed = await client.callTool({
+        name: "lbb_evals",
+        arguments: { action },
+      });
+      assert.notEqual(listed.isError, true, JSON.stringify(listed));
+      assert.equal(last().method, "GET");
+      assert.equal(last().path, path);
+    }
+    const estimated = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "box_run_estimate", dataset: "ds_1", run },
+    });
+    assert.notEqual(estimated.isError, true, JSON.stringify(estimated));
+    assert.equal(last().method, "POST");
+    assert.equal(last().path, "/v1/evals/experiments/boxes/estimate");
+    assert.deepEqual(last().body, { dataset: "ds_1", ...run });
+    const added = await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: {
+        action: "box_run_add",
+        id: ID,
+        arm_name: "rf-1",
+        run: { ...run, max_minutes: 60 },
+      },
+    });
+    assert.notEqual(added.isError, true, JSON.stringify(added));
+    assert.equal(last().method, "POST");
+    assert.equal(last().path, "/v1/evals/experiments/boxes/arms");
+    assert.equal(last().query.id, ID);
+    assert.deepEqual(last().body, {
+      name: "rf-1",
+      run: { ...run, max_minutes: 60 },
+    });
+    assert.match(last().key ?? "", /^eval-box-experiments\.add-run:/);
+    const shown = payload(added) as unknown as {
+      console: string;
+      data: { arms: { name: string; status?: string }[] };
+    };
+    assert.equal(shown.console, consolePath(ID));
+    assert.equal(shown.data.arms[2]?.status, "starting");
+    await client.callTool({
+      name: "lbb_evals",
+      arguments: {
+        action: "box_run_logs",
+        id: ID,
+        arm_name: "rf-1",
+        cursor: "c0.0",
+      },
+    });
+    assert.equal(last().path, "/v1/evals/experiments/boxes/arms/logs");
+    assert.equal(last().query.arm, "rf-1");
+    assert.equal(last().query.cursor, "c0.0");
+    await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: { action: "box_run_cancel", id: ID, arm_name: "rf-1" },
+    });
+    assert.equal(last().method, "POST");
+    assert.equal(last().path, "/v1/evals/experiments/boxes/arms/cancel");
+    assert.equal(last().query.arm, "rf-1");
+    // A run that spends money says so, and asks the agent to show the estimate.
+    const { tools } = await client.listTools();
+    const manage = tools.find((tool) => tool.name === "lbb_evals_manage");
+    assert.match(
+      manage?.description ?? "",
+      /SPENDS THE CUSTOMER'S PREPAID BALANCE/,
+    );
+    // The calls above sent no call for an action that lacks its arguments.
+    const before = calls.length;
+    const refused = await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: { action: "box_run_add", id: ID, run },
+    });
+    assert.equal(refused.isError, true);
+    assert.equal(calls.length, before);
+  } finally {
+    await client.close();
+  }
 });

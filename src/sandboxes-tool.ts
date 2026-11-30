@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { LbbError, type LbbClient, type Schemas } from "@littlebigbrain/client";
 import { z } from "zod";
-import { APPROVAL_TEXT, oneLine, type ToolHost } from "./approval.js";
+import { oneLine, type ToolHost } from "./approval.js";
 import {
   DESTRUCTIVE,
   HARD_OUTPUT_CHARS,
@@ -1514,7 +1514,7 @@ export function registerSandboxesTools(
   host.register(
     "lbb_sandboxes_delete",
     {
-      description: `Destroy a sandbox (sandbox): its running commands end and its workspace is deleted. This cannot be undone. Its record and commands stay readable for 30 days. Destroying a sandbox that has ended answers the sandbox as it is. ${AVAILABILITY_SHORT} ${APPROVAL_TEXT}`,
+      description: `Destroy a sandbox (sandbox): its running commands end and its workspace is deleted. This cannot be undone. Its record and commands stay readable for 30 days. Destroying a sandbox that has ended answers the sandbox as it is. ${AVAILABILITY_SHORT} ${host.approvalText}`,
       inputSchema: z
         .object({
           sandbox: z.string().describe("The sandbox id (sbx_…)."),

@@ -827,6 +827,33 @@ export const boxArmSchema = z
   })
   .strict();
 
+/** The run of an arm: a model on a rented GPU, with its limits. */
+export const boxRunSchema = z
+  .object({
+    model: z.string().min(1).describe("A model of run_models (its id)"),
+    gpu: z.string().min(1).describe("A GPU type of gpus (its id)"),
+    region: z
+      .string()
+      .min(1)
+      .describe("A region of that GPU, from gpus (its id)"),
+    max_eur: z
+      .number()
+      .gt(0)
+      .max(1000)
+      .optional()
+      .describe(
+        "The most the run can charge, EUR with VAT, two decimals (default 10). The run holds what it can charge from the prepaid balance.",
+      ),
+    max_minutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(720)
+      .optional()
+      .describe("The longest the GPU is held, in minutes (default 120)"),
+  })
+  .strict();
+
 /** The matching rule of a box experiment; a field left out keeps its default. */
 export const boxMatchingSchema = z
   .object({
