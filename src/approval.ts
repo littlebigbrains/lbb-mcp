@@ -26,8 +26,26 @@ const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 /** The environment setting that lets destructive calls run without a question. */
 export const DESTRUCTIVE_SETTING = "LBB_MCP_DESTRUCTIVE";
 
-/** The approval rule, for the description of a destructive tool. */
-export const APPROVAL_TEXT = `The server asks the person to approve it through the client (MCP form elicitation) and sends nothing when they decline (approval_declined). A client that cannot show the question gets approval_required and nothing is sent, unless the MCP server's environment sets ${DESTRUCTIVE_SETTING}=allow.`;
+/** The approval rule for the description of a destructive tool, when a client that cannot ask is refused. */
+const REFUSE_TEXT = `The server asks the person to approve it through the client (MCP form elicitation) and sends nothing when they decline (approval_declined). A client that cannot show the question gets approval_required and nothing is sent, unless the MCP server's environment sets ${DESTRUCTIVE_SETTING}=allow.`;
+
+/** The same rule when a host lets the client's own confirmation stand in. */
+const CLIENT_CONFIRMS_TEXT =
+  "The server asks the person to approve it by form when the client can show one, and sends nothing when they decline (approval_declined). When the client cannot show a form, the client's own confirmation applies: this tool is marked destructive, so the client asks the person before the call.";
+
+/**
+ * The approval rule, for the description of a destructive tool. It follows
+ * the host's `destructiveWithoutApproval` option: "allow" names the client's
+ * own confirmation, any other value (an unset option too) the refusal and
+ * the environment setting.
+ */
+export function approvalText(
+  destructiveWithoutApproval?: "refuse" | "allow",
+): string {
+  return destructiveWithoutApproval === "allow"
+    ? CLIENT_CONFIRMS_TEXT
+    : REFUSE_TEXT;
+}
 
 /** What a destructive call asks the person. */
 export interface ApprovalRequest {
@@ -94,15 +112,19 @@ export interface ToolHost {
   readonly server: McpServer;
   /** `server.registerTool`, with one log event per call. */
   readonly register: McpServer["registerTool"];
+  /** The approval rule, for the description of a destructive tool. */
+  readonly approvalText: string;
   /**
    * Ask the person before a destructive call (principle 13: destructive
    * writes need a person's approval). A client with form elicitation shows
    * the question with one confirm box; a decline, a cancel or an unticked
-   * box sends nothing. A client without form elicitation cannot ask, so
-   * the call is refused with approval_required, unless the server's
-   * environment sets LBB_MCP_DESTRUCTIVE=allow. No tool argument lets a
-   * call through: an agent sets the arguments. Returns undefined when the
-   * call may go ahead, else the error result to return.
+   * box sends nothing, whatever the setting. A client without form
+   * elicitation cannot ask, so the call is refused with approval_required,
+   * unless the host's `destructiveWithoutApproval` is "allow" (a host that
+   * relies on the client's own confirmation of a destructive tool, or a
+   * server whose environment sets LBB_MCP_DESTRUCTIVE=allow). No tool
+   * argument lets a call through: an agent sets the arguments. Returns
+   * undefined when the call may go ahead, else the error result to return.
    */
   approve(
     extra: ToolExtra,
@@ -255,7 +277,7 @@ export function toolHost(
       return errorResult(
         new ToolError(
           "approval_required",
-          `This call deletes or removes data, and this client cannot ask the person to approve it (it has no MCP form elicitation), so nothing was sent. Make this change in the console or with the TypeScript or Python SDK, or from an MCP client that can show the question. On an MCP server you run yourself, the person can set ${DESTRUCTIVE_SETTING}=allow in its environment; the hosted endpoint never allows it.`,
+          `This call deletes or removes data, and this client cannot ask the person to approve it (it has no MCP form elicitation), so nothing was sent. Make this change in the console or with the TypeScript or Python SDK, or from an MCP client that can show the question. On an MCP server you run yourself, the person can set ${DESTRUCTIVE_SETTING}=allow in its environment; the hosted endpoint of one stack never allows it.`,
         ),
       );
     }
@@ -314,7 +336,12 @@ export function toolHost(
     );
   };
 
-  return { server, register, approve };
+  return {
+    server,
+    register,
+    approvalText: approvalText(options.destructiveWithoutApproval),
+    approve,
+  };
 }
 
 /** `1 link`, `2 links`. */
