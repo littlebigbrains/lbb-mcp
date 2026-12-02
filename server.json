@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.littlebigbrain/lbb",
+  "title": "Little Big Brain",
+  "description": "Temporal knowledge graph: SPARQL, hybrid search, embeddings and Ask for AI agents.",
+  "version": "0.18.1",
+  "websiteUrl": "https://littlebigbrain.com",
+  "repository": {
+    "url": "https://github.com/littlebigbrains/lbb-mcp",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.littlebigbrain.com/mcp/{environment_slug}",
+      "variables": {
+        "environment_slug": {
+          "description": "The slug of your little big brain environment. Create one in the console at https://cloud.littlebigbrain.com.",
+          "isRequired": true
+        }
+      }
+    }
+  ]
+}

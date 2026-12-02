@@ -1,7 +1,6 @@
 import type { LbbClient, Schemas } from "@littlebigbrain/client";
 import { z } from "zod";
 import {
-  APPROVAL_TEXT,
   type ChangeDetail,
   type ToolHost,
   graphLabel,
@@ -228,7 +227,7 @@ export function registerReviewsTools(host: ToolHost, client: LbbClient): void {
   host.register(
     "lbb_reviews_manage",
     {
-      description: `File, answer, comment on or withdraw review items. Show the item to the user and answer only what the user decided. ${KINDS_TEXT} An answer that accepts or corrects a value item, or accepts a change item, commits facts or applies an ontology change (which can remove types and relations): the server reads the items and asks the person to approve first, with the count and the effect. Any other answer, such as the grade or choice of an item Evals filed, asks nothing. ${APPROVAL_TEXT} create files an item of kind value, choice, grade or answer (kind, title, question, and optionally subject, evidence, rationale, key, scope, facts, origin); the same key again updates it, and an answered item comes back unchanged. File an ontology change with lbb_configure action=suggest_ontology_change. answer records the person's answer (decision, with value for correct, option for choose, note). An item has one answer: the same answer again returns the item, another one answers 409 review_answered. revision is the revision the person saw; a later one answers 409 review_stale. answer_batch gives one answer to up to 500 ids. comment adds text to an item's discussion. withdraw takes back an item you filed, with a reason. Each write sends an idempotency key, and a retry after a network failure or a 5xx sends the same key, so the write happens once.`,
+      description: `File, answer, comment on or withdraw review items. Show the item to the user and answer only what the user decided. ${KINDS_TEXT} An answer that accepts or corrects a value item, or accepts a change item, commits facts or applies an ontology change (which can remove types and relations): the server reads the items and asks the person to approve first, with the count and the effect. Any other answer, such as the grade or choice of an item Evals filed, asks nothing. ${host.approvalText} create files an item of kind value, choice, grade or answer (kind, title, question, and optionally subject, evidence, rationale, key, scope, facts, origin); the same key again updates it, and an answered item comes back unchanged. File an ontology change with lbb_configure action=suggest_ontology_change. answer records the person's answer (decision, with value for correct, option for choose, note). An item has one answer: the same answer again returns the item, another one answers 409 review_answered. revision is the revision the person saw; a later one answers 409 review_stale. answer_batch gives one answer to up to 500 ids. comment adds text to an item's discussion. withdraw takes back an item you filed, with a reason. Each write sends an idempotency key, and a retry after a network failure or a 5xx sends the same key, so the write happens once.`,
       inputSchema: {
         action: z.enum([
           "create",
