@@ -370,6 +370,179 @@ test("LBB_MCP_DESTRUCTIVE=allow sends a destructive call without a question", as
   else process.env.LBB_MCP_DESTRUCTIVE = before;
 });
 
+test("a host set to allow runs a destructive call of a client without a form, and logs it as allowed_by_setting", async () => {
+  for (const call of destructive) {
+    const events: McpToolCallEvent[] = [];
+    const { client, calls, asked } = await setup(
+      undefined,
+      {
+        destructiveWithoutApproval: "allow",
+        log: (event) => events.push(event),
+      },
+      call.fetch,
+    );
+    try {
+      const result = await client.callTool({
+        name: call.name,
+        arguments: call.arguments,
+      });
+      assert.notEqual(result.isError, true, JSON.stringify(result));
+      assert.equal(asked.length, 0, call.name);
+      assert.equal(writes(calls).length, 1, call.name);
+      // Not "approved": nobody was asked, and the log says so.
+      assert.deepEqual(
+        events.map((event) => [event.tool, event.outcome, event.approval]),
+        [[call.name, "ok", "allowed_by_setting"]],
+        call.name,
+      );
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("a host set to allow still asks a client that can show a form", async () => {
+  for (const call of destructive) {
+    // A decline sends nothing, as it does when the host refuses.
+    const events: McpToolCallEvent[] = [];
+    const declined = await setup(
+      { action: "decline" },
+      {
+        destructiveWithoutApproval: "allow",
+        log: (event) => events.push(event),
+      },
+      call.fetch,
+    );
+    try {
+      const result = await declined.client.callTool({
+        name: call.name,
+        arguments: call.arguments,
+      });
+      assert.equal(result.isError, true, call.name);
+      assert.equal(errorOf(result).code, "approval_declined", call.name);
+      assert.equal(declined.asked.length, 1, call.name);
+      assert.deepEqual(
+        writes(declined.calls),
+        [],
+        `${call.name} writes nothing`,
+      );
+      assert.deepEqual(
+        events.map((event) => event.approval),
+        ["declined"],
+        call.name,
+      );
+    } finally {
+      await declined.client.close();
+    }
+    // A yes sends the call, and the log says it was approved.
+    const approvedEvents: McpToolCallEvent[] = [];
+    const approved = await setup(
+      approve,
+      {
+        destructiveWithoutApproval: "allow",
+        log: (event) => approvedEvents.push(event),
+      },
+      call.fetch,
+    );
+    try {
+      const result = await approved.client.callTool({
+        name: call.name,
+        arguments: call.arguments,
+      });
+      assert.notEqual(result.isError, true, JSON.stringify(result));
+      assert.equal(approved.asked.length, 1, call.name);
+      assert.equal(writes(approved.calls).length, 1, call.name);
+      assert.deepEqual(
+        approvedEvents.map((event) => event.approval),
+        ["approved"],
+        call.name,
+      );
+    } finally {
+      await approved.client.close();
+    }
+  }
+});
+
+test("a destructive tool description follows the host's setting", async () => {
+  const destructiveTools = [
+    "lbb_embeddings_delete",
+    "lbb_fit_sources_delete",
+    "lbb_workflows_delete",
+    "lbb_evals_delete",
+    "lbb_commit",
+    "lbb_rdf",
+    "lbb_configure",
+    "lbb_reviews_manage",
+    "lbb_sandboxes_delete",
+  ];
+  const describe = async (options?: LbbServerOptions) => {
+    const { client } = await setup(undefined, options);
+    try {
+      const { tools } = await client.listTools();
+      return tools;
+    } finally {
+      await client.close();
+    }
+  };
+
+  // "allow": the server asks by form when it can, else the client's own
+  // confirmation applies. No tool names the environment setting, a server
+  // the person runs, or the refusal.
+  const allowing = await describe({ destructiveWithoutApproval: "allow" });
+  for (const name of destructiveTools) {
+    const description = allowing.find(
+      (tool) => tool.name === name,
+    )?.description;
+    assert.match(
+      description ?? "",
+      /asks the person to approve it by form when the client can show one.*approval_declined.*the client's own confirmation applies.*marked destructive/,
+      name,
+    );
+  }
+  for (const tool of allowing) {
+    assert.doesNotMatch(
+      tool.description ?? "",
+      /LBB_MCP_DESTRUCTIVE|approval_required|environment sets/,
+      tool.name,
+    );
+  }
+
+  // "refuse": the refusal and the environment setting, as before.
+  const refusing = await describe({ destructiveWithoutApproval: "refuse" });
+  for (const name of destructiveTools) {
+    const description = refusing.find(
+      (tool) => tool.name === name,
+    )?.description;
+    assert.match(description ?? "", /gets approval_required/, name);
+    assert.match(description ?? "", /LBB_MCP_DESTRUCTIVE=allow/, name);
+    assert.doesNotMatch(description ?? "", /client's own confirmation/, name);
+  }
+});
+
+test("the lbb_rdf text says what update accepts", async () => {
+  const { client } = await setup();
+  try {
+    const { tools } = await client.listTools();
+    const tool = tools.find((candidate) => candidate.name === "lbb_rdf");
+    assert.match(
+      tool?.description ?? "",
+      /update runs SPARQL INSERT DATA, the only update form the data plane accepts\. DELETE DATA, DELETE WHERE, DELETE\/INSERT, CLEAR, DROP, MOVE, COPY, ADD, CREATE and LOAD are refused with HTTP 400 and write nothing/,
+    );
+    assert.doesNotMatch(
+      tool?.description ?? "",
+      /Replacing\/removing axioms is unsupported|use a new versioned/,
+    );
+    const update = (
+      tool?.inputSchema as {
+        properties?: { update?: { description?: string } };
+      }
+    ).properties?.update;
+    assert.match(update?.description ?? "", /Only INSERT DATA operations/);
+  } finally {
+    await client.close();
+  }
+});
+
 test("an approval request that fails sends nothing", async () => {
   for (const call of [deletes[0], deletes[deletes.length - 1]]) {
     const calls: Call[] = [];

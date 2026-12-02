@@ -31,7 +31,12 @@ export type McpApprovalDecision =
   | "failed"
   /** The client cannot show the question, so the call was refused. */
   | "unavailable"
-  /** The client cannot show the question; LBB_MCP_DESTRUCTIVE=allow let it run. */
+  /**
+   * The client cannot show the question, and the host's setting let the call
+   * run: LBB_MCP_DESTRUCTIVE=allow, or a host that sets
+   * `destructiveWithoutApproval: "allow"`. A call that was asked is logged
+   * as approved, declined or cancelled, never as this.
+   */
   | "allowed_by_setting";
 
 /**
@@ -55,8 +60,13 @@ export interface LbbServerOptions {
   /**
    * A destructive call when the client cannot ask the person (no MCP form
    * elicitation): "refuse" returns approval_required and sends nothing;
-   * "allow" sends it without a question. Default: "allow" when the
-   * environment sets LBB_MCP_DESTRUCTIVE=allow, else "refuse".
+   * "allow" sends it without a question, and the tool descriptions say that
+   * the client's own confirmation applies (every destructive tool is marked
+   * destructive). A client that can show a form is asked either way. The
+   * hosted directory connector sets "allow"; a hosted per-stack endpoint
+   * does not. Default: "allow" when the environment sets
+   * LBB_MCP_DESTRUCTIVE=allow, else "refuse"; the descriptions follow this
+   * option only when it is set, not the environment.
    */
   destructiveWithoutApproval?: "refuse" | "allow";
   /**

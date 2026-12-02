@@ -109,12 +109,23 @@ function recording(route: (call: Call, n: number) => Reply | Promise<Reply>) {
   return { calls, fetch };
 }
 
-const failure = (status: number, code: string, message: string) => ({
+const failure = (
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+) => ({
   ok: false,
   status,
   text: async () =>
     JSON.stringify({
-      error: { type: "conflict_error", code, message, param: null },
+      error: {
+        type: "conflict_error",
+        code,
+        message,
+        param: null,
+        ...(details ? { details } : {}),
+      },
     }),
 });
 
@@ -197,7 +208,7 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
     ]) {
       assert.match(
         byName[name].description ?? "",
-        /Access to sandboxes opens by invitation/,
+        /on for paid plans in the hosted service|on for paid plans \(a Free account/,
       );
       assert.match(byName[name].description ?? "", /sandbox_not_enabled/);
     }
@@ -221,17 +232,14 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
         name,
       );
     }
-    // The three descriptions keep to the words that matter: access by
-    // invitation, no promise, and no name of a setting or a backend.
+    // The three descriptions keep to the words that matter: who has
+    // sandboxes, no promise, and no name of a setting or a backend.
     for (const name of [
       "lbb_sandboxes",
       "lbb_sandboxes_manage",
       "lbb_sandboxes_delete",
     ]) {
-      assert.match(
-        byName[name].description ?? "",
-        /Access to sandboxes opens by invitation/,
-      );
+      assert.match(byName[name].description ?? "", /paid plans/);
       assert.doesNotMatch(
         byName[name].description ?? "",
         /\bVM\b| yet\b|LBB_SANDBOX|Docker|docker/,
@@ -1316,6 +1324,101 @@ test("the question about a sandbox that has ended says so, and a missing sandbox
   }
 });
 
+test("a start or a resume that the prepaid balance refuses answers with the shortfall and the top-up page", async () => {
+  const refuse = (currency: string) =>
+    failure(
+      402,
+      "balance_insufficient",
+      "the prepaid balance does not cover the first hour of this sandbox: top up and try again",
+      { balance_eur: 0.05, max_eur: 0.08, short_eur: 0.03, currency },
+    );
+  const { calls, fetch } = recording(() => refuse("eur"));
+  const client = await connect(fetch);
+  try {
+    for (const args of [
+      { action: "run", code: "pass" },
+      { action: "create" },
+      { action: "resume", sandbox: SBX },
+    ] as const) {
+      const error = failureOf(
+        await call(client, "lbb_sandboxes_manage", { ...args }),
+      );
+      assert.equal(error.code, "balance_insufficient", JSON.stringify(args));
+      assert.equal(error.status, 402);
+      // The figures are in the message, since a tool answer carries no details.
+      assert.match(
+        error.message,
+        /short by €0\.03 \(balance €0\.05, needed €0\.08\)/,
+      );
+      assert.match(
+        error.message,
+        /Nothing was started and nothing was charged/,
+      );
+      assert.match(
+        error.message,
+        /top up the balance at https:\/\/cloud\.littlebigbrain\.com\//,
+      );
+      assert.match(error.message, /separate from the plan/);
+    }
+    assert.ok(calls.length >= 3);
+  } finally {
+    await client.close();
+  }
+  // A dollar balance is named in dollars.
+  const usd = recording(() => refuse("usd"));
+  const dollars = await connect(usd.fetch);
+  try {
+    const error = failureOf(
+      await call(dollars, "lbb_sandboxes_manage", { action: "create" }),
+    );
+    assert.match(
+      error.message,
+      /short by \$0\.03 \(balance \$0\.05, needed \$0\.08\)/,
+    );
+  } finally {
+    await dollars.close();
+  }
+});
+
+test("a 402 of another code keeps its own words", async () => {
+  const { fetch } = recording(() =>
+    failure(402, "free_plan_limit", "a Free account cannot start a sandbox"),
+  );
+  const client = await connect(fetch);
+  try {
+    const error = failureOf(
+      await call(client, "lbb_sandboxes_manage", { action: "create" }),
+    );
+    assert.equal(error.code, "free_plan_limit");
+    assert.equal(error.message, "a Free account cannot start a sandbox");
+  } finally {
+    await client.close();
+  }
+});
+
+test("the descriptions say that sandbox time draws from the prepaid balance and how to read a 402", async () => {
+  const client = await connect(async () => ok());
+  try {
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+    const manage = byName.lbb_sandboxes_manage.description ?? "";
+    assert.match(
+      manage,
+      /paid by the second from the account's prepaid balance, separate from the plan/,
+    );
+    assert.match(
+      manage,
+      /€0\.0535 for each vCPU hour and €0\.0172 for each GiB hour/,
+    );
+    assert.match(manage, /\$0\.0504 and \$0\.0162 plus tax/);
+    assert.match(manage, /402 balance_insufficient/);
+    assert.match(manage, /status_reason balance/);
+    assert.match(byName.lbb_sandboxes.description ?? "", /prepaid balance/);
+  } finally {
+    await client.close();
+  }
+});
+
 test("a server with no sandbox backend answers in plain words on every tool", async () => {
   const { calls, fetch } = recording(() =>
     failure(
@@ -1347,10 +1450,11 @@ test("a server with no sandbox backend answers in plain words on every tool", as
       assert.equal(error.code, "sandbox_not_enabled", JSON.stringify(args));
       assert.equal(error.status, 409);
       assert.equal(error.message, SANDBOX_NOT_ENABLED_TEXT);
-      // The words an agent needs: nothing ran, how a person gets access, and no promise.
+      // The words an agent needs: nothing ran, who has sandboxes, and no promise.
       assert.match(error.message, /nothing ran/);
-      assert.match(error.message, /opens by invitation/);
-      assert.match(error.message, /product\/sandboxes\/#waitlist/);
+      assert.match(error.message, /paid plans/);
+      assert.match(error.message, /product\/sandboxes\//);
+      assert.doesNotMatch(error.message, /invitation|waitlist/);
       // No setting name and no backend name reach the agent.
       assert.doesNotMatch(error.message, /LBB_SANDBOX|Docker|docker/);
     }
@@ -1411,7 +1515,7 @@ test("a server whose build has no sandbox routes answers in plain words, and a m
     assert.equal(none.status, 404);
     assert.equal(none.message, SANDBOX_NO_ROUTES_TEXT);
     assert.match(none.message, /nothing ran/);
-    assert.match(none.message, /opens by invitation/);
+    assert.match(none.message, /paid plans/);
     assert.doesNotMatch(none.message, /LBB_SANDBOX|Docker|docker/);
     const gone = errorOf(
       await call(client, "lbb_sandboxes", {
