@@ -1,7 +1,9 @@
 // Box experiments for coding agents (lbb_evals actions box_experiments, box_experiment, box_experiments_create,
 // box_experiments_add_arm, box_experiments_verdict, box_experiment_verdicts and box_experiment_predictions). A box experiment scores models' uploaded predictions on a boxes dataset: one to 20 arms,
-// each a predictions file of the graph. LBB runs no model, so these actions spend no model budget and write nothing to
+// each a predictions file of the graph. Scoring spends no model budget and writes nothing to
 // the graph. The MCP server on the user's machine (stdio) can read a LOCAL predictions file and upload it first.
+// GPU runs (gpus, run_models, box_run_estimate, box_run_add, box_run_logs, box_run_cancel): an arm may run a model on a
+// rented GPU. box_run_add spends the customer's prepaid balance, so its tool text tells the agent to show the estimate first.
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
@@ -26,7 +28,8 @@ export function consolePath(id: string): string {
 }
 
 /** An arm as the tool takes it: `predictions` is a SHA-256, or a local path. */
-export type ArmInput = Omit<ArmRequest, "format"> & {
+export type ArmInput = Omit<ArmRequest, "format" | "predictions" | "run"> & {
+  predictions: string;
   format?: ArmRequest["format"];
 };
 
@@ -159,8 +162,11 @@ export function boxExperimentSummary(
       name: arm.name,
       model: arm.model ?? undefined,
       params: arm.params ?? undefined,
-      predictions: arm.predictions,
+      ...(arm.predictions ? { predictions: arm.predictions } : {}),
       format: arm.format,
+      ...(arm.status ? { status: arm.status } : {}),
+      ...(arm.reason ? { reason: arm.reason } : {}),
+      ...(arm.run ? { run: arm.run } : {}),
       ...(scored
         ? {
             ...(scored.error ? { error: scored.error } : {}),
@@ -368,8 +374,102 @@ export async function boxExperimentsPage(
         name: arm.name,
         model: arm.model ?? undefined,
         format: arm.format,
+        status: arm.status ?? undefined,
       })),
       console: consolePath(experiment.id),
     })),
   };
+}
+
+/** What the actions on the GPUs, the models and the runs of arms take. */
+export interface BoxRunArgs {
+  id?: string;
+  dataset?: string;
+  arm_name?: string;
+  run?: Schemas["EvalBoxRunRequest"];
+  cursor?: string;
+}
+
+/**
+ * `gpus` (the GPU types, with the live price and the stock), `run_models` (the models a run can use),
+ * `box_run_estimate` (seconds, the quote and `max_eur`), `box_run_add` (an arm that runs a model: it spends the
+ * prepaid balance), `box_run_logs` and `box_run_cancel`.
+ */
+export function boxRunAction(
+  client: LbbClient,
+  target: LbbClient,
+  action:
+    | "gpus"
+    | "run_models"
+    | "box_run_estimate"
+    | "box_run_add"
+    | "box_run_logs"
+    | "box_run_cancel",
+  args: BoxRunArgs,
+  detail: string | undefined,
+) {
+  const boxes = target.evals.experiments.boxes;
+  return run(
+    client,
+    `lbb_evals.${action}`,
+    detail,
+    async () => {
+      switch (action) {
+        case "gpus":
+          return await target.compute.gpus();
+        case "run_models":
+          return await target.evals.runModels();
+        case "box_run_estimate": {
+          if (!args.dataset || !args.run)
+            throw new Error(
+              "box_run_estimate requires dataset and run ({model, gpu, region})",
+            );
+          const estimate = await boxes.estimate({
+            dataset: args.dataset,
+            model: args.run.model,
+            gpu: args.run.gpu,
+            region: args.run.region,
+          });
+          return {
+            ...estimate,
+            note: "seconds is about how long the GPU is held, start-up included, and every second is billed. The quote holds its price until locked_until. max_eur is the most a run with the default limits charges, in EUR with VAT.",
+          };
+        }
+        case "box_run_add": {
+          if (!args.id || !args.arm_name || !args.run)
+            throw new Error(
+              "box_run_add requires id (the experiment's), arm_name and run ({model, gpu, region, max_eur?, max_minutes?})",
+            );
+          const added = await boxes.addRun(args.id, {
+            name: args.arm_name,
+            run: args.run,
+          });
+          return {
+            ...boxExperimentSummary(added, false),
+            note: "The run holds money from the prepaid balance and bills the GPU's time. Poll box_experiment until the arm's status is done, failed or cancelled; box_run_logs follows it.",
+          };
+        }
+        case "box_run_logs": {
+          if (!args.id || !args.arm_name)
+            throw new Error("box_run_logs requires id and arm_name");
+          const logs = await boxes.logs(args.id, args.arm_name, {
+            cursor: args.cursor,
+          });
+          return { ...logs, console: consolePath(args.id) };
+        }
+        case "box_run_cancel": {
+          if (!args.id || !args.arm_name)
+            throw new Error("box_run_cancel requires id and arm_name");
+          return boxExperimentSummary(
+            await boxes.cancelArm(args.id, args.arm_name),
+            false,
+          );
+        }
+      }
+    },
+    (data) => {
+      const link = (data as { console?: string }).console;
+      return link ? { console: link } : {};
+    },
+  );
 }

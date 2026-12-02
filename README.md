@@ -12,6 +12,8 @@ rules.
 [Quickstart](https://docs.littlebigbrain.com/start/quickstart/) ·
 [Issues](https://github.com/littlebigbrains/lbb-mcp/issues)
 
+[![little big brain MCP server](https://glama.ai/mcp/servers/littlebigbrains/lbb-mcp/badges/score.svg)](https://glama.ai/mcp/servers/littlebigbrains/lbb-mcp)
+
 ## Connect
 
 Create an environment in the [console](https://cloud.littlebigbrain.com), then choose a
@@ -194,9 +196,9 @@ update limits.
 
 ## Sandboxes
 
-A sandbox runs code in an isolated workspace with its own disk and no network. Access to
-sandboxes opens by invitation, and capacity is limited.
-[Join the waitlist](https://littlebigbrain.com/product/sandboxes/#waitlist). An environment without sandboxes answers every sandbox
+A sandbox runs code in an isolated workspace with its own disk and no network. In the hosted
+service, sandboxes are on for paid plans, and their time is paid from the prepaid balance
+([prices](https://littlebigbrain.com/product/sandboxes/)). An environment without sandboxes answers every sandbox
 tool with `sandbox_not_enabled` and runs nothing.
 
 The server registers the three sandbox tools only when `LBB_MCP_SANDBOXES=1` is set. They
