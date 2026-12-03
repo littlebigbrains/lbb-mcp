@@ -196,8 +196,8 @@ update limits.
 
 ## Sandboxes
 
-A sandbox runs code in an isolated workspace with its own disk and no network. In the hosted
-service, sandboxes are on for paid plans, and their time is paid from the prepaid balance
+A sandbox runs code in an isolated workspace with its own disk. In the hosted service,
+sandboxes are on for paid plans, and their time is paid from the prepaid balance
 ([prices](https://littlebigbrain.com/product/sandboxes/)). An environment without sandboxes answers every sandbox
 tool with `sandbox_not_enabled` and runs nothing.
 
@@ -215,6 +215,21 @@ sandbox was lost goes again under the next key, twice at most. A command on a sa
 keep never goes again. A tool takes only the arguments of its action. The tool
 `lbb_sandboxes_manage` is marked destructive: `files_delete` cannot be undone and `stop`
 ends running commands. `lbb_sandboxes_delete` asks the person to approve first.
+
+Network is HTTPS (port 443) to public hosts through a proxy, for programs that honor
+`HTTPS_PROXY`, which the sandbox sets for its commands. Private and internal addresses stay
+blocked. `run`, `create` and `templates_create` take `network`: `false` gives no network, and
+`true` asks for it. Left out, the template decides, and a template that does not say gets the
+default of the server: network where the server gives it by default, none elsewhere.
+`lbb_sandboxes` shows what a sandbox got in `network`. An owner or an admin can turn network off for the whole
+environment. Every create that does not pass `network: false` itself then answers
+`409 sandbox_network_disabled`: pass `network: false`, or ask an owner. A template saved
+with a retired network policy answers `409 sandbox_template_network_unset` unless the call
+passes `network`: pass it, or save the template again with `network`. A server that cannot
+give network answers `409 sandbox_egress_not_available`, and a host whose network proxy is
+not ready answers `503 sandbox_capacity_unavailable`. Nothing is made in either case. A
+sandbox keeps the network it got. `lbb_sandboxes` shows `network` on a sandbox and on a
+template.
 
 The guide [Run code in a sandbox](https://docs.littlebigbrain.com/guides/sandboxes/)
 has the levels and the limits.
