@@ -1774,7 +1774,7 @@ export function registerLbbTools(
   host.register(
     "lbb_workflows_delete",
     {
-      description: `Delete a triggered workflow: it stops following its class, and what it wrote stays. Deleting search.embed deletes the embedding and its vectors, so its class stops being searchable; the suggestions an ontology.fit filed stay; a developer workflow leaves its workflow instance and the facts its code wrote. Without starter it deletes a workflow with triggers by its name, and its shards stay. ${host.approvalText}`,
+      description: `Delete a triggered workflow: it stops following its class, and what it wrote stays. Deleting search.embed deletes the embedding and its vectors, so its class stops being searchable; the suggestions an ontology.fit filed stay; a developer workflow leaves its workflow instance and the facts its code wrote. Without starter it deletes a workflow with triggers by its name, and its shards stay. A workflow with open review items answers 409 workflow_has_open_review_items (details.open, or details.open_at_least) and deletes nothing: ask the user, then call again with open_review_items. ${host.approvalText}`,
       inputSchema: {
         starter: z
           .string()
@@ -1783,26 +1783,54 @@ export function registerLbbTools(
             "The starter workflow's catalog id, e.g. search.embed. Omit for a workflow with triggers.",
           ),
         name: z.string().describe("The triggered workflow's name."),
+        open_review_items: z
+          .enum(["withdraw", "keep"])
+          .optional()
+          .describe(
+            "What happens to the workflow's open review items; required when it has any. withdraw: they are withdrawn in the background. keep: they stay open, and an accept then commits as the one workflow that owns the property.",
+          ),
         detail: detailSchema,
         ...graphScope,
       },
       annotations: DESTRUCTIVE,
     },
-    async ({ starter, name, detail, graph }, extra) => {
+    async ({ starter, name, open_review_items, detail, graph }, extra) => {
       const where = graphLabel(client, graph);
+      const reviews =
+        open_review_items === "withdraw"
+          ? " Its open review items are withdrawn."
+          : open_review_items === "keep"
+            ? " Its open review items stay open."
+            : "";
       const refused = await host.approve(extra, {
         message: !starter
-          ? `Delete the workflow with triggers "${oneLine(name)}" of ${where}? Its shards stay.`
+          ? `Delete the workflow with triggers "${oneLine(name)}" of ${where}? Its shards stay.${reviews}`
           : starter.startsWith("search.embed")
             ? `Delete the search.embed workflow "${oneLine(name)}" of ${where}, with its embedding and vectors? Its class stops being searchable.`
-            : `Delete the ${oneLine(starter)} workflow "${oneLine(name)}" of ${where}? It stops following its class, and what it wrote stays.`,
+            : `Delete the ${oneLine(starter)} workflow "${oneLine(name)}" of ${where}? It stops following its class, and what it wrote stays.${reviews}`,
       });
       if (refused) return refused;
       return run(client, "lbb_workflows_delete", detail, () => {
-        const workflows = scoped(client, graph).workflows;
+        const target = scoped(client, graph);
+        if (open_review_items) {
+          // Sent with `request`, so the choice reaches the server with any
+          // release of `@littlebigbrain/client`.
+          return target.request(
+            "DELETE",
+            starter ? "/v1/workflows/triggered" : "/v1/workflows/named",
+            {
+              query: {
+                ...(starter ? { starter } : {}),
+                name,
+                confirm: name,
+                open_review_items,
+              },
+            },
+          );
+        }
         return starter
-          ? workflows.triggered.delete({ starter, name })
-          : workflows.named.delete(name);
+          ? target.workflows.triggered.delete({ starter, name })
+          : target.workflows.named.delete(name);
       });
     },
   );

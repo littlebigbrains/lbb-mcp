@@ -308,7 +308,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "f67b2e299d6fd72a3da74d99089ff1a9535a97bf5f899244c485167b1efd39eb",
+    "a335d9fc34984a3ef279a58fe0ec7ccde8ee1e297bd81d8974aa74981bb66d80",
   );
   await client.close();
 });
@@ -531,7 +531,7 @@ test("the sandbox tools are registered only when asked, and pinned when they are
     );
     assert.equal(
       contractDigest(onTools.filter(isSandbox)),
-      "ca0c5b0dea7a392f77a8c4d25d8716a5f04c66b57228d2919ce40eef35e08170",
+      "90d459940d2b845730fb23db95407b42ce0fe04283c9118a87345ec79280e2a4",
     );
   } finally {
     await off.close();
