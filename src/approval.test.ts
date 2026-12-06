@@ -116,6 +116,24 @@ const deletes: Delete[] = [
     asks: /^Delete the workflow with triggers "areas" of graph "g"\? Its shards stay\.$/,
   },
   {
+    name: "lbb_workflows_delete",
+    arguments: { name: "areas", open_review_items: "withdraw" },
+    route:
+      /^DELETE http:\/\/h\/v1\/workflows\/named\?.*name=areas&confirm=areas&open_review_items=withdraw/,
+    asks: /Its shards stay\. Its open review items are withdrawn\.$/,
+  },
+  {
+    name: "lbb_workflows_delete",
+    arguments: {
+      starter: "values.extract",
+      name: "areas",
+      open_review_items: "keep",
+    },
+    route:
+      /^DELETE http:\/\/h\/v1\/workflows\/triggered\?.*starter=values\.extract&name=areas&confirm=areas&open_review_items=keep/,
+    asks: /what it wrote stays\. Its open review items stay open\.$/,
+  },
+  {
     name: "lbb_sandboxes_delete",
     arguments: { sandbox: "sbx_0000000000001" },
     route: /^DELETE http:\/\/h\/v1\/sandboxes\?.*id=sbx_0000000000001/,
