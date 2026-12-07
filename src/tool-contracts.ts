@@ -775,7 +775,11 @@ export const experimentArmSchema = z
           .describe("The use whose model B changes"),
         model: z
           .object({
-            provider: z.string().describe("anthropic, typesafe or mock"),
+            provider: z
+              .string()
+              .describe(
+                "anthropic, google, google-ai-studio, typesafe or mock",
+              ),
             model: z.string().describe("A model of the use's options"),
             effort: z
               .string()
