@@ -60,6 +60,7 @@ function sandbox(over: Partial<Sandbox> = {}): Sandbox {
     kind: "sandbox",
     limits: { vcpus: 1, memory_mib: 1024, disk_mib: 4096 },
     metadata: {},
+    network: true,
     status: "running",
     template: { id: "sbt_lbb_python", name: "lbb/python" },
     usage: { vcpu_seconds: 0, memory_gib_seconds: 0, disk_gib_seconds: 0 },
@@ -167,6 +168,17 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
       byName.lbb_sandboxes_manage.description ?? "",
       /files_delete cannot be undone, stop ends running commands/,
     );
+    // A model picks a base template by this text, so it names every base.
+    for (const base of ["lbb/python", "lbb/node", "lbb/shell", "lbb/ocr"]) {
+      assert.ok(
+        (byName.lbb_sandboxes_manage.description ?? "").includes(base),
+        base,
+      );
+    }
+    assert.match(
+      byName.lbb_sandboxes_manage.description ?? "",
+      /lbb\/ocr \(everything in lbb\/python, plus Tesseract with the languages eng, ara, ell, kat, spa, bos and hun/,
+    );
     assert.equal(
       byName.lbb_sandboxes_delete.annotations?.destructiveHint,
       true,
@@ -200,7 +212,7 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
       "files_write",
       "files_delete",
     ]);
-    // Every description says how access to sandboxes opens.
+    // Every description says where sandboxes are on.
     for (const name of [
       "lbb_sandboxes",
       "lbb_sandboxes_manage",
@@ -242,9 +254,48 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
       assert.match(byName[name].description ?? "", /paid plans/);
       assert.doesNotMatch(
         byName[name].description ?? "",
-        /\bVM\b| yet\b|LBB_SANDBOX|Docker|docker/,
+        /\bVM\b| yet\b|LBB_SANDBOX|Docker|docker|invitation|waitlist|no network/,
       );
     }
+    // The tool that runs code says what the network is: HTTPS to public hosts
+    // through a proxy, what asks for it and what turns it off, the default of
+    // the server, and the three refusals.
+    const manageText = byName.lbb_sandboxes_manage.description ?? "";
+    assert.match(manageText, /the default of the server/);
+    assert.match(manageText, /HTTPS to public hosts through a proxy/);
+    assert.match(manageText, /programs that honor HTTPS_PROXY/);
+    assert.match(
+      manageText,
+      /network false gives none.*An owner of the environment can turn network off/,
+    );
+    assert.match(manageText, /409 sandbox_network_disabled/);
+    assert.match(manageText, /409 sandbox_template_network_unset/);
+    assert.match(manageText, /409 sandbox_egress_not_available/);
+    assert.match(manageText, /503 sandbox_capacity_unavailable/);
+    assert.match(manageText, /on for paid plans/);
+    // No allow-list of hosts is left in the text of any tool.
+    for (const name of [
+      "lbb_sandboxes",
+      "lbb_sandboxes_manage",
+      "lbb_sandboxes_delete",
+    ]) {
+      assert.doesNotMatch(
+        byName[name].description ?? "",
+        /network policy|sandbox_egress_invalid|sandbox_egress_policy_not_found/,
+      );
+    }
+    // `network` is a boolean argument of the tool that makes sandboxes.
+    const schema = byName.lbb_sandboxes_manage.inputSchema as {
+      properties: Record<string, { type?: string }>;
+    };
+    assert.equal(schema.properties.network?.type, "boolean");
+    assert.equal(
+      "network" in
+        (byName.lbb_sandboxes.inputSchema as { properties: object }).properties,
+      false,
+      "a read takes no network",
+    );
+    assert.equal("egress" in schema.properties, false);
   } finally {
     await client.close();
   }
@@ -689,6 +740,7 @@ test("run makes one call with a key, and shows the result of a run that worked",
       limits: { memory_mib: 2048 },
       metadata: { purpose: "sum" },
       timeout_ms: 5_000,
+      network: false,
     });
     assert.notEqual(result.isError, true, JSON.stringify(result));
     const body = payload(result);
@@ -730,6 +782,7 @@ test("run makes one call with a key, and shows the result of a run that worked",
     assert.deepEqual(post.body, {
       limits: { memory_mib: 2048 },
       metadata: { purpose: "sum" },
+      network: false,
       run: {
         code: "def run(input, config):\n    return {'total': sum(input)}",
         input: [1, 2, 3],
@@ -952,6 +1005,7 @@ test("create, update, stop and resume send their routes; create sends a key", as
       auto_stop_seconds: 60,
       expires_in_seconds: 600,
       metadata: { a: "b" },
+      network: true,
     });
     await call(client, "lbb_sandboxes_manage", {
       action: "update",
@@ -985,6 +1039,7 @@ test("create, update, stop and resume send their routes; create sends a key", as
       auto_stop_seconds: 60,
       expires_in_seconds: 600,
       metadata: { a: "b" },
+      network: true,
     });
     assert.equal(update.query.id, SBX);
     assert.deepEqual(update.body, {
@@ -1024,6 +1079,7 @@ test("templates_create saves a version under a key, and a template shows its cod
         config: { unit: "cm" },
         limits: { memory_mib: 2048 },
         timeout_ms: 60_000,
+        network: false,
       }),
     );
     const post = sent(calls[0]);
@@ -1036,6 +1092,7 @@ test("templates_create saves a version under a key, and a template shows its cod
       limits: { memory_mib: 2048 },
       timeout_ms: 60_000,
       config: { unit: "cm" },
+      network: false,
     });
     assert.match(
       body.summary,
@@ -1047,6 +1104,214 @@ test("templates_create saves a version under a key, and a template shows its cod
     assert.equal(data.code_chars, 5_000);
   } finally {
     await client.close();
+  }
+});
+
+test("network is sent only when the call sets it, and false is a choice", async () => {
+  const { calls, fetch } = recording(() => ok(runSandbox({ result: 1 })));
+  const client = await connect(fetch);
+  try {
+    // Nothing set: the field is not in the body, so the template and the server decide.
+    await call(client, "lbb_sandboxes_manage", { action: "run", code: "x" });
+    await call(client, "lbb_sandboxes_manage", { action: "create" });
+    await call(client, "lbb_sandboxes_manage", {
+      action: "templates_create",
+      name: "plain",
+    });
+    for (const entry of calls) {
+      assert.equal(
+        "network" in ((sent(entry).body ?? {}) as Record<string, unknown>),
+        false,
+      );
+    }
+    // Set: both values reach the server.
+    calls.length = 0;
+    await call(client, "lbb_sandboxes_manage", {
+      action: "run",
+      code: "x",
+      network: true,
+    });
+    await call(client, "lbb_sandboxes_manage", {
+      action: "run",
+      code: "x",
+      network: false,
+    });
+    await call(client, "lbb_sandboxes_manage", {
+      action: "create",
+      network: false,
+    });
+    await call(client, "lbb_sandboxes_manage", {
+      action: "templates_create",
+      name: "online",
+      network: true,
+    });
+    assert.deepEqual(
+      calls.map((entry) => [
+        sent(entry).path,
+        (sent(entry).body as { network?: boolean }).network,
+      ]),
+      [
+        ["/v1/sandboxes", true],
+        ["/v1/sandboxes", false],
+        ["/v1/sandboxes", false],
+        ["/v1/sandboxes/templates", true],
+      ],
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("create and templates_create send network with a client that does not know the field", async () => {
+  // A client of the published range (^0.37.0) builds the body of these two calls without
+  // `network`. The tool sends both with `request`, so an explicit `false` still reaches the
+  // server and a sandbox is never made with network the caller did not want. Here the two
+  // methods of the client are what an older release made of them: the field is dropped.
+  const probe = new LbbClient({ baseUrl: "http://h", apiKey: "k", graph: "g" });
+  const sandboxes = Object.getPrototypeOf(probe.sandboxes) as {
+    create: (this: unknown, spec?: Record<string, unknown>) => unknown;
+  };
+  const templates = Object.getPrototypeOf(probe.sandboxes.templates) as {
+    create: (this: unknown, spec: Record<string, unknown>) => unknown;
+  };
+  const create = sandboxes.create;
+  const save = templates.create;
+  const withoutNetwork = (spec: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(spec).filter(([key]) => key !== "network"),
+    );
+  sandboxes.create = function (spec = {}) {
+    return create.call(this, withoutNetwork(spec));
+  };
+  templates.create = function (spec) {
+    return save.call(this, withoutNetwork(spec));
+  };
+  const { calls, fetch } = recording(() => ok(runSandbox({ result: 1 })));
+  const client = await connect(fetch);
+  try {
+    await call(client, "lbb_sandboxes_manage", {
+      action: "create",
+      template: "lbb/python",
+      limits: { vcpus: 2, memory_mib: 2048 },
+      auto_stop_seconds: 120,
+      expires_in_seconds: 600,
+      metadata: { name: "offline" },
+      network: false,
+    });
+    await call(client, "lbb_sandboxes_manage", {
+      action: "templates_create",
+      name: "offline",
+      base: "lbb/python",
+      code: "def run(input, config): return 1",
+      limits: { vcpus: 1, disk_mib: 512 },
+      timeout_ms: 5_000,
+      config: { a: 1 },
+      network: false,
+    });
+    assert.deepEqual(
+      calls.map((entry) => [sent(entry).path, sent(entry).body]),
+      [
+        [
+          "/v1/sandboxes",
+          {
+            template: "lbb/python",
+            limits: { vcpus: 2, memory_mib: 2048 },
+            auto_stop_seconds: 120,
+            expires_in_seconds: 600,
+            metadata: { name: "offline" },
+            network: false,
+          },
+        ],
+        [
+          "/v1/sandboxes/templates",
+          {
+            name: "offline",
+            base: "lbb/python",
+            code: "def run(input, config): return 1",
+            limits: { vcpus: 1, disk_mib: 512 },
+            timeout_ms: 5_000,
+            config: { a: 1 },
+            network: false,
+          },
+        ],
+      ],
+    );
+    assert.ok(calls.every((entry) => sent(entry).key !== undefined));
+  } finally {
+    sandboxes.create = create;
+    templates.create = save;
+    await client.close();
+  }
+});
+
+test("a sandbox and a template show network in the answer", async () => {
+  const { fetch } = recording(({ input }) =>
+    String(input).includes("/templates/get")
+      ? ok({ ...TEMPLATE, network: false })
+      : ok(sandbox({ network: false })),
+  );
+  const client = await connect(fetch);
+  try {
+    const box = payload(
+      await call(client, "lbb_sandboxes", {
+        action: "retrieve",
+        sandbox: SBX,
+        detail: "full",
+      }),
+    );
+    assert.equal((box.data as { network: boolean }).network, false);
+    const template = payload(
+      await call(client, "lbb_sandboxes", {
+        action: "templates_retrieve",
+        template: "sbt_01",
+        detail: "full",
+      }),
+    );
+    assert.equal((template.data as { network: boolean }).network, false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a create refused for network keeps its code and says how to go on", async () => {
+  for (const [status, code, message] of [
+    [
+      409,
+      "sandbox_network_disabled",
+      "network is off for this environment: pass network false, or ask an owner to turn it on",
+    ],
+    [
+      409,
+      "sandbox_egress_not_available",
+      "the sandbox host cannot give network, so nothing was made",
+    ],
+    [
+      409,
+      "sandbox_template_network_unset",
+      "the template was saved with a network policy: pass network, or save it again",
+    ],
+    [
+      503,
+      "sandbox_capacity_unavailable",
+      "the network proxy of the sandbox host is not ready",
+    ],
+  ] as const) {
+    const { fetch } = recording(() => failure(status, code, message));
+    const client = await connect(fetch, undefined, undefined, undefined, {
+      maxRetries: 0,
+    });
+    try {
+      for (const args of [{ action: "run", code: "x" }, { action: "create" }]) {
+        const error = errorOf(await call(client, "lbb_sandboxes_manage", args));
+        assert.equal(error.code, code);
+        assert.equal(error.status, status);
+        // A 5xx adds the sentence that the outcome is unknown, as for any call
+        // that runs code. The words of the server come first.
+        assert.ok(error.message.startsWith(message), error.message);
+      }
+    } finally {
+      await client.close();
+    }
   }
 });
 
@@ -1516,6 +1781,7 @@ test("a server whose build has no sandbox routes answers in plain words, and a m
     assert.equal(none.message, SANDBOX_NO_ROUTES_TEXT);
     assert.match(none.message, /nothing ran/);
     assert.match(none.message, /paid plans/);
+    assert.doesNotMatch(none.message, /invitation|waitlist/);
     assert.doesNotMatch(none.message, /LBB_SANDBOX|Docker|docker/);
     const gone = errorOf(
       await call(client, "lbb_sandboxes", {
@@ -1579,6 +1845,7 @@ const TEMPLATE = {
   created: 1,
   timeout_ms: 60_000,
   limits: { vcpus: 1, memory_mib: 1024, disk_mib: 4096 },
+  network: true,
 };
 
 test("every answer of a call that runs code returns its key, the tool's or the caller's", async () => {
@@ -1975,6 +2242,27 @@ test("an argument that does not belong to the action is refused before any reque
         "lbb_sandboxes_manage",
         { action: "run", code: "x", cwd: "/workspace" },
         /does not take `cwd`/,
+      ],
+      // network is for the calls that make a sandbox or a template.
+      [
+        "lbb_sandboxes_manage",
+        {
+          action: "update",
+          sandbox: SBX,
+          auto_stop_seconds: 60,
+          network: false,
+        },
+        /does not take `network`/,
+      ],
+      [
+        "lbb_sandboxes_manage",
+        {
+          action: "commands_create",
+          sandbox: SBX,
+          argv: ["ls"],
+          network: true,
+        },
+        /does not take `network`/,
       ],
       // update does not expire a sandbox.
       [
