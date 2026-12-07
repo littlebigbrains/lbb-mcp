@@ -1101,6 +1101,62 @@ test("lbb_model_choice_manage sets and removes a model choice", async () => {
   });
 });
 
+test("lbb_model_choice_manage takes the Gemini providers the server runs", async () => {
+  const calls: Call[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    return ok({ id: "mch_1", object: "model_choice", use: "decide" });
+  };
+  const client = await connect(fetch);
+
+  const trial = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "start",
+      provider: "google",
+      model: "gemini-4-neon",
+      effort: "low",
+      jobs: ["ask"],
+    },
+  });
+  const choice = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "put_choice",
+      use: "decide",
+      provider: "google-ai-studio",
+      model: "gemini-decision-1",
+    },
+  });
+  // The trial endpoint does not take google-ai-studio: the tool refuses it
+  // before a request.
+  const refused = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "start",
+      provider: "google-ai-studio",
+      model: "gemini-decision-1",
+    },
+  });
+
+  assert.notEqual(trial.isError, true);
+  assert.notEqual(choice.isError, true);
+  assert.equal(refused.isError, true);
+  assert.deepEqual(
+    calls.map((call) => `${call.init.method} ${new URL(call.input).pathname}`),
+    ["POST /v1/models/trials", "PUT /v1/models/choices"],
+  );
+  assert.deepEqual(JSON.parse(calls[0].init.body ?? "{}"), {
+    candidate: { provider: "google", model: "gemini-4-neon", effort: "low" },
+    jobs: ["ask"],
+  });
+  assert.deepEqual(JSON.parse(calls[1].init.body ?? "{}"), {
+    use: "decide",
+    model: { provider: "google-ai-studio", model: "gemini-decision-1" },
+  });
+  await client.close();
+});
+
 test("lbb_model_choice_manage starts, stops, switches and reverts", async () => {
   const calls: Call[] = [];
   const fetch: FetchLike = async (input, init) => {
