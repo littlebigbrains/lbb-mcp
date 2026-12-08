@@ -177,7 +177,7 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
     }
     assert.match(
       byName.lbb_sandboxes_manage.description ?? "",
-      /lbb\/ocr \(everything in lbb\/python, plus Tesseract with the languages eng, ara, ell, kat, spa, bos and hun/,
+      /lbb\/ocr \(everything in lbb\/python, plus Tesseract with the languages eng, ara, ben, bos, deu, ell, fra, heb, hin, hrv, hun, kat, msa, spa, sqi, srp_latn, tur and urd/,
     );
     assert.equal(
       byName.lbb_sandboxes_delete.annotations?.destructiveHint,

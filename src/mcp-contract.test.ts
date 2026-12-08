@@ -531,7 +531,7 @@ test("the sandbox tools are registered only when asked, and pinned when they are
     );
     assert.equal(
       contractDigest(onTools.filter(isSandbox)),
-      "679546418f7340c7e32791712e851084140976877a5ad156a2db12550ed695c9",
+      "97cc120f8f712c3ce5cd5a017fdc60a515da5f407554deadfab1d613467c0f24",
     );
   } finally {
     await off.close();
