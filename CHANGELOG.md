@@ -4,6 +4,10 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- The sandbox tool text lists the 18 Tesseract languages of `lbb/ocr`: the seven
+  before, plus `ben`, `deu`, `fra`, `heb`, `hin`, `hrv`, `msa`, `sqi`, `srp_latn`,
+  `tur` and `urd`.
+
 ## 0.21.0 (2026-12-07)
 
 - Requires `@littlebigbrain/client` ^0.39.0. It carries the sandbox `network` field and the
