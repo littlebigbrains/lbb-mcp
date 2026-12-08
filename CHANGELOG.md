@@ -4,6 +4,50 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+## 0.21.0 (2026-12-07)
+
+- Requires `@littlebigbrain/client` ^0.39.0. It carries the sandbox `network` field and the
+  removal of `suggestDataset` that the tools use.
+
+- `lbb_model_choice_manage` and the workflow test `models` take the Gemini
+  providers the server runs. `provider` is now `anthropic`, `google`,
+  `google-ai-studio`, `typesafe` or `mock`. `put_choice` runs `google` for
+  extract and `google-ai-studio` for decide. `start` tests a `google` candidate
+  on ask; it refuses `google-ai-studio` before a request, as the trial endpoint
+  does. The tool text names which provider each use runs.
+
+- `lbb_models` loses the `suggest_dataset` action. The suggestion ranker went
+  with the legacy BM25 engine, and its route is gone.
+
+- `lbb_workflows_delete` takes `open_review_items` (`withdraw` or `keep`). A
+  workflow with open review items answers `409 workflow_has_open_review_items`
+  (`details.open` or `details.open_at_least`) and deletes nothing without it. The
+  parameter is sent with `request`, so it reaches the server with any release of
+  `@littlebigbrain/client`. The approval question says what happens to the items.
+  `lbb_reviews` names `accept_blocked` on a value item of a deleted workflow.
+
+- `lbb_sandboxes_manage` `run`, `create` and `templates_create` take `network`
+  (boolean). `true` gives HTTPS (port 443) to public hosts through a proxy, for programs
+  that honor `HTTPS_PROXY`; `false` gives no network. Left out, the template decides,
+  and a template that does not say gets the default of the server (network where the
+  server gives it by default, none elsewhere). An owner
+  or an admin can turn network off for the environment, and a create that asks for
+  network, also by default, then answers `409 sandbox_network_disabled`. The tool text
+  says to pass `network: false` or to ask an owner. A template that was saved with a
+  retired network policy answers `409 sandbox_template_network_unset` to a run or create
+  that does not pass `network`. `409 sandbox_egress_not_available`
+  and `503 sandbox_capacity_unavailable` keep their code and message. `lbb_sandboxes`
+  shows `network` on a sandbox and on a template. `run`, `create` and
+  `templates_create` all send the body with `request`, so `network` (an explicit `false`
+  too) reaches the server with any release of `@littlebigbrain/client`, also the ones
+  before the field.
+
+- The text of the three sandbox tools is corrected. Sandboxes are on every paid plan;
+  no invitation or waitlist is named any more, and the tools no longer say that a
+  sandbox has no network. The answers for an environment without sandboxes
+  (`sandbox_not_enabled`) and for a server without sandbox routes say where sandboxes
+  are on, and keep their code and status.
+
 - The sandbox tools say that sandbox time is paid by the second from the account's
   prepaid balance, separate from the plan, with the prices. A `run`, `create` or `resume`
   that the balance cannot cover answers `balance_insufficient` in plain words: the

@@ -762,14 +762,9 @@ export function registerLbbTools(
     "lbb_models",
     {
       description:
-        "Read model-training inputs or compare retrieval configurations over one pinned published snapshot, or read what the managed models did. shadow_eval takes the API ShadowEvalRequest body; dataset actions return bounded training examples at an optional signal split. activity reads one month of the stack's model use (all graphs): calls, items, estimated tokens and cost per feature (index, search, fit, judge, training, rerank, rewrite, trial, workflows) and model, by day and by graph, the workflows' calls per workflow and job (by_workflow), the months with activity, and the model each feature uses now.",
+        "Read model-training inputs or compare retrieval configurations over one pinned published snapshot, or read what the managed models did. shadow_eval takes the API ShadowEvalRequest body; extractor_dataset returns bounded training examples at an optional signal split. activity reads one month of the stack's model use (all graphs): calls, items, estimated tokens and cost per feature (index, search, fit, judge, training, rerank, rewrite, trial, workflows) and model, by day and by graph, the workflows' calls per workflow and job (by_workflow), the months with activity, and the model each feature uses now.",
       inputSchema: {
-        action: z.enum([
-          "shadow_eval",
-          "suggest_dataset",
-          "extractor_dataset",
-          "activity",
-        ]),
+        action: z.enum(["shadow_eval", "extractor_dataset", "activity"]),
         body: jsonObjectSchema.optional(),
         limit: z.number().int().positive().optional(),
         split_seq: z.number().int().nonnegative().optional(),
@@ -791,8 +786,6 @@ export function registerLbbTools(
             if (!body) throw new Error("shadow_eval requires body");
             // The body is the caller's JSON; the server checks it.
             return target.shadowEval(body as Schemas["ShadowEvalRequest"]);
-          case "suggest_dataset":
-            return target.suggestDataset({ limit, splitSeq: split_seq });
           case "extractor_dataset":
             return target.extractorDataset({ limit, splitSeq: split_seq });
           case "activity":
@@ -1378,10 +1371,20 @@ export function registerLbbTools(
     if (!args.id) throw new Error("this action requires id");
     return args.id;
   };
+  // The providers a model of a use can name: extract runs anthropic, google or
+  // mock; decide runs typesafe, google-ai-studio or mock; a trial candidate
+  // is anthropic, google, typesafe or mock. The server refuses the rest.
+  const modelProvider = z.enum([
+    "anthropic",
+    "google",
+    "google-ai-studio",
+    "typesafe",
+    "mock",
+  ]);
   // The one place that builds a test's request: a workflow of the graph by
   // `name`, or a workflow to create (`install`).
   const testModel = z.object({
-    provider: z.enum(["anthropic", "typesafe", "mock"]),
+    provider: modelProvider,
     model: z.string(),
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   });
@@ -1774,7 +1777,7 @@ export function registerLbbTools(
   host.register(
     "lbb_workflows_delete",
     {
-      description: `Delete a triggered workflow: it stops following its class, and what it wrote stays. Deleting search.embed deletes the embedding and its vectors, so its class stops being searchable; the suggestions an ontology.fit filed stay; a developer workflow leaves its workflow instance and the facts its code wrote. Without starter it deletes a workflow with triggers by its name, and its shards stay. ${host.approvalText}`,
+      description: `Delete a triggered workflow: it stops following its class, and what it wrote stays. Deleting search.embed deletes the embedding and its vectors, so its class stops being searchable; the suggestions an ontology.fit filed stay; a developer workflow leaves its workflow instance and the facts its code wrote. Without starter it deletes a workflow with triggers by its name, and its shards stay. A workflow with open review items answers 409 workflow_has_open_review_items (details.open, or details.open_at_least) and deletes nothing: ask the user, then call again with open_review_items. ${host.approvalText}`,
       inputSchema: {
         starter: z
           .string()
@@ -1783,26 +1786,54 @@ export function registerLbbTools(
             "The starter workflow's catalog id, e.g. search.embed. Omit for a workflow with triggers.",
           ),
         name: z.string().describe("The triggered workflow's name."),
+        open_review_items: z
+          .enum(["withdraw", "keep"])
+          .optional()
+          .describe(
+            "What happens to the workflow's open review items; required when it has any. withdraw: they are withdrawn in the background. keep: they stay open, and an accept then commits as the one workflow that owns the property.",
+          ),
         detail: detailSchema,
         ...graphScope,
       },
       annotations: DESTRUCTIVE,
     },
-    async ({ starter, name, detail, graph }, extra) => {
+    async ({ starter, name, open_review_items, detail, graph }, extra) => {
       const where = graphLabel(client, graph);
+      const reviews =
+        open_review_items === "withdraw"
+          ? " Its open review items are withdrawn."
+          : open_review_items === "keep"
+            ? " Its open review items stay open."
+            : "";
       const refused = await host.approve(extra, {
         message: !starter
-          ? `Delete the workflow with triggers "${oneLine(name)}" of ${where}? Its shards stay.`
+          ? `Delete the workflow with triggers "${oneLine(name)}" of ${where}? Its shards stay.${reviews}`
           : starter.startsWith("search.embed")
             ? `Delete the search.embed workflow "${oneLine(name)}" of ${where}, with its embedding and vectors? Its class stops being searchable.`
-            : `Delete the ${oneLine(starter)} workflow "${oneLine(name)}" of ${where}? It stops following its class, and what it wrote stays.`,
+            : `Delete the ${oneLine(starter)} workflow "${oneLine(name)}" of ${where}? It stops following its class, and what it wrote stays.${reviews}`,
       });
       if (refused) return refused;
       return run(client, "lbb_workflows_delete", detail, () => {
-        const workflows = scoped(client, graph).workflows;
+        const target = scoped(client, graph);
+        if (open_review_items) {
+          // Sent with `request`, so the choice reaches the server with any
+          // release of `@littlebigbrain/client`.
+          return target.request(
+            "DELETE",
+            starter ? "/v1/workflows/triggered" : "/v1/workflows/named",
+            {
+              query: {
+                ...(starter ? { starter } : {}),
+                name,
+                confirm: name,
+                open_review_items,
+              },
+            },
+          );
+        }
         return starter
-          ? workflows.triggered.delete({ starter, name })
-          : workflows.named.delete(name);
+          ? target.workflows.triggered.delete({ starter, name })
+          : target.workflows.named.delete(name);
       });
     },
   );
@@ -1899,7 +1930,7 @@ export function registerLbbTools(
     "lbb_model_choice_manage",
     {
       description:
-        "Model choice, writes. start tests a candidate model on the uses in jobs (without jobs, every use it can do that has checked calls): the server answers those checked calls again with the candidate and scores it and the model in use against the same ground truth. It changes no model and spends at most max_cost_usd of model and judge cost (default the server's, $10.00); an open trial of the same use and candidate comes back as it is. Pick candidates from lbb_model_choice action=options (provider anthropic with an effort, or typesafe jev-latest). A trial runs by itself: poll lbb_model_choice action=trial until its status is no longer running. stop ends a trial; it keeps what it compared. limit sets a trial's max_cost_usd (above what it spent); a trial that ended at its limit before its target goes on. switch makes the trial's use run its candidate on this graph from the next call on; only a trial that qualifies and compared with the model in use switches (ask to a Claude model, route to a Jev model). Show the user the trial's report (score, difference and interval, cost per call, time) and switch only what the user confirmed. revert puts the use back on LBB's model. put_choice chooses the model of a workflow use (use extract or decide, provider, model, effort) for the environment, or for one workflow with workflow: the next calls run it. Pick the model from the row's options in lbb_model_choice action=choices, show the user the price per million tokens of the model in use and of the new one, and set only what the user confirmed. delete_choice removes a choice: the use runs the environment's choice, else its default; it answers {id, object, deleted: true}. Both change only the model of future calls and remove no data, so neither asks for approval.",
+        "Model choice, writes. start tests a candidate model on the uses in jobs (without jobs, every use it can do that has checked calls): the server answers those checked calls again with the candidate and scores it and the model in use against the same ground truth. It changes no model and spends at most max_cost_usd of model and judge cost (default the server's, $10.00); an open trial of the same use and candidate comes back as it is. Pick candidates from lbb_model_choice action=options (provider anthropic or google with an effort, or typesafe jev-latest; a google candidate is tested on ask only). A trial runs by itself: poll lbb_model_choice action=trial until its status is no longer running. stop ends a trial; it keeps what it compared. limit sets a trial's max_cost_usd (above what it spent); a trial that ended at its limit before its target goes on. switch makes the trial's use run its candidate on this graph from the next call on; only a trial that qualifies and compared with the model in use switches (ask to a Claude model, route to a Jev model). Show the user the trial's report (score, difference and interval, cost per call, time) and switch only what the user confirmed. revert puts the use back on LBB's model. put_choice chooses the model of a workflow use (use extract or decide, provider, model, effort; extract runs anthropic, google or mock, decide runs typesafe, google-ai-studio or mock) for the environment, or for one workflow with workflow: the next calls run it. Pick the model from the row's options in lbb_model_choice action=choices, show the user the price per million tokens of the model in use and of the new one, and set only what the user confirmed. delete_choice removes a choice: the use runs the environment's choice, else its default; it answers {id, object, deleted: true}. Both change only the model of future calls and remove no data, so neither asks for approval.",
       inputSchema: {
         action: z.enum([
           "start",
@@ -1910,11 +1941,10 @@ export function registerLbbTools(
           "put_choice",
           "delete_choice",
         ]),
-        provider: z
-          .enum(["anthropic", "typesafe", "mock"])
+        provider: modelProvider
           .optional()
           .describe(
-            "start: the candidate's provider; put_choice: the model's provider (mock only on a local server).",
+            "start: the candidate's provider (anthropic, google, typesafe or mock; google tests the Gemini models on ask only); put_choice: the model's provider (extract: anthropic, google or mock; decide: typesafe, google-ai-studio or mock; mock only on a local server).",
           ),
         model: z
           .string()
@@ -1986,6 +2016,11 @@ export function registerLbbTools(
           case "start":
             if (!args.provider || !args.model) {
               throw new Error("start requires provider and model");
+            }
+            if (args.provider === "google-ai-studio") {
+              throw new Error(
+                "start does not test google-ai-studio; use anthropic, google, typesafe or mock",
+              );
             }
             return models.trials.create({
               candidate: {
