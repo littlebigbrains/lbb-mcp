@@ -33,6 +33,47 @@ const item = {
   case: "A width in mm.",
 };
 
+test("lbb_evals datasets passes a list holding a kind a newer server adds through", async () => {
+  const dataset = (id: string, kind: string) => ({
+    id,
+    object: "eval_dataset",
+    name: id,
+    kind,
+    item_count: 1,
+  });
+  const { client } = await setup({
+    object: "list",
+    data: [
+      dataset("ds_values", "values"),
+      dataset("ds_boxes", "boxes"),
+      dataset("ds_examples", "examples"),
+    ],
+    has_more: false,
+  });
+  try {
+    const result = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "datasets", detail: "full" },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const data = (
+      result.structuredContent as {
+        data: { data: { id: string; kind: string }[] };
+      }
+    ).data.data;
+    assert.deepEqual(
+      data.map((entry) => [entry.id, entry.kind]),
+      [
+        ["ds_values", "values"],
+        ["ds_boxes", "boxes"],
+        ["ds_examples", "examples"],
+      ],
+    );
+  } finally {
+    await client.close();
+  }
+});
+
 test("lbb_evals reads, exports and creates datasets and adds items", async () => {
   const { client, calls, last } = await setup({
     id: "ds_1",

@@ -116,8 +116,14 @@ export async function itemImage(client: LbbClient, id: string, name: string) {
   // For the kind and the labels. A get answers one page of the items, so the
   // item itself is read by its name: it can be on any page.
   const dataset: Dataset = await client.evals.datasets.get(id, { limit: 1 });
-  if (dataset.kind !== "boxes")
-    throw new Error(`datasets_image reads a boxes dataset; ${id} holds values`);
+  // A server newer than this package can add kinds: name the kind that came.
+  const kind: string = dataset.kind;
+  if (kind !== "boxes")
+    throw new Error(
+      kind === "values"
+        ? `datasets_image reads a boxes dataset; ${id} holds values`
+        : `datasets_image reads a boxes dataset; ${id} is of kind ${JSON.stringify(kind)}, which this tool does not support`,
+    );
   const { item } = await client.evals.datasets
     .item(id, { name })
     .catch((error: unknown) => {
