@@ -236,6 +236,35 @@ test("datasets_image shows one image with its boxes", async () => {
   }
 });
 
+test("datasets_image names the kind of a dataset that holds no images", async () => {
+  const refused = async (kind: string) => {
+    const { client, calls } = await setup({ ...DATASET, kind });
+    try {
+      const result = await client.callTool({
+        name: "lbb_evals",
+        arguments: { action: "datasets_image", id: "ds_1", item: "plan-1" },
+      });
+      assert.equal(result.isError, true);
+      const error = JSON.parse(
+        (result.content as { text: string }[])[0]!.text,
+      ) as { error: { message: string } };
+      // The item and the image are never read.
+      assert.equal(
+        calls.some(({ input }) => new URL(input).pathname.endsWith("/item")),
+        false,
+      );
+      return error.error.message;
+    } finally {
+      await client.close();
+    }
+  };
+  assert.match(await refused("values"), /ds_1 holds values/);
+  const unknown = await refused("examples");
+  assert.match(unknown, /ds_1 is of kind "examples"/);
+  assert.match(unknown, /this tool does not support/);
+  assert.doesNotMatch(unknown, /holds values/);
+});
+
 test("datasets_image finds an item past the first page of the dataset", async () => {
   const items = Array.from({ length: 250 }, (_, n) => ({
     ...DATASET.items[0]!,
