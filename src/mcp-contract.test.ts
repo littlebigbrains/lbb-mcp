@@ -308,7 +308,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "437462f0af42394e885a66f2e4f06680dc1581d13a45e3bc4b19a179e7649faa",
+    "c4adba5d69b3ebd736fa7aeeb7e06506753b4305fc96f0d5e05c7e4e27c9a476",
   );
   await client.close();
 });
