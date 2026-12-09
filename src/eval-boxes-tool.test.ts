@@ -86,13 +86,34 @@ const DATASET = {
   ],
 };
 
-async function setup() {
+/** A stand-in server: a get answers one page of items (100 by default), as a
+ * boxes dataset in the graph does; an item is read by its name. */
+async function setup(dataset = DATASET) {
   const calls: Call[] = [];
   const client = await connect(async (input, init) => {
     calls.push({ input, init: init ?? {} });
     const url = new URL(input);
     if (url.pathname === "/v1/evals/datasets/coco") return ok(COCO);
-    if (url.pathname === "/v1/evals/datasets/get") return ok(DATASET);
+    if (url.pathname === "/v1/evals/datasets/get") {
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      return ok({
+        ...dataset,
+        items: dataset.items.slice(0, limit),
+        ...(dataset.items.length > limit ? { next_cursor: "next" } : {}),
+      });
+    }
+    if (url.pathname === "/v1/evals/datasets/item") {
+      const item = dataset.items.find(
+        (held) => held.name === url.searchParams.get("name"),
+      );
+      if (item)
+        return ok({
+          object: "dataset_item",
+          dataset: dataset.id,
+          item,
+          commit_seq: 7,
+        });
+    }
     if (url.pathname === "/v1/files/content")
       return {
         ok: true,
@@ -210,6 +231,50 @@ test("datasets_image shows one image with its boxes", async () => {
       arguments: { action: "datasets_image", id: "ds_1" },
     });
     assert.equal(noItem.isError, true);
+  } finally {
+    await client.close();
+  }
+});
+
+test("datasets_image finds an item past the first page of the dataset", async () => {
+  const items = Array.from({ length: 250 }, (_, n) => ({
+    ...DATASET.items[0]!,
+    name: `plan-${n + 1}`,
+    boxes: [{ label: "door", box: [0, 0, 1, 1] }],
+  }));
+  const { client, calls } = await setup({
+    ...DATASET,
+    item_count: items.length,
+    items,
+  });
+  try {
+    const result = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "datasets_image", id: "ds_1", item: "plan-201" },
+    });
+    assert.equal(result.isError, undefined);
+    const head = result.structuredContent as Record<string, unknown>;
+    assert.equal(head.item, "plan-201");
+    assert.deepEqual(head.boxes, [{ label: "door", box: [0, 0, 1, 1] }]);
+    assert.equal((result.content as unknown[]).length, 2);
+    // One item for the kind and labels, the named item, the image: no walk
+    // through the pages.
+    assert.deepEqual(
+      calls.map(({ input }) => {
+        const url = new URL(input);
+        return [
+          url.pathname,
+          url.searchParams.get("limit"),
+          url.searchParams.get("name"),
+          url.searchParams.get("graph"),
+        ];
+      }),
+      [
+        ["/v1/evals/datasets/get", "1", null, "g"],
+        ["/v1/evals/datasets/item", null, "plan-201", "g"],
+        ["/v1/files/content", null, null, "g"],
+      ],
+    );
   } finally {
     await client.close();
   }

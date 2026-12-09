@@ -4,6 +4,11 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- `lbb_evals` `datasets_image` finds any item of a `boxes` dataset. It looked only at the
+  first page of the dataset's items, so an item after the first 100 answered that the
+  dataset has no such item. It now reads the item by its name
+  (`GET /v1/evals/datasets/item`).
+
 - The sandbox tool text lists the 18 Tesseract languages of `lbb/ocr`: the seven
   before, plus `ben`, `deu`, `fra`, `heb`, `hin`, `hrv`, `msa`, `sqi`, `srp_latn`,
   `tur` and `urd`.

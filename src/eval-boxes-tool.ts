@@ -2,7 +2,7 @@
 // (files of the graph) with labelled boxes. An agent that trains or scores a detector needs the whole dataset on
 // disk, which does not fit an MCP answer: datasets_coco answers a summary, the COCO file itself when it fits, and
 // the commands that write the dataset with its images to a folder. datasets_image shows one image with its boxes.
-import type { LbbClient, Schemas } from "@littlebigbrain/client";
+import { LbbError, type LbbClient, type Schemas } from "@littlebigbrain/client";
 import { HARD_OUTPUT_CHARS } from "./tool-contracts.js";
 
 type Coco = Schemas["EvalCocoExport"];
@@ -113,16 +113,20 @@ export function imageType(bytes: Uint8Array): string | null {
 
 /** One item of a boxes dataset as an MCP answer: its boxes as text, then the image when it is small enough. */
 export async function itemImage(client: LbbClient, id: string, name: string) {
-  const dataset: Dataset = await client.evals.datasets.get(id);
+  // For the kind and the labels. A get answers one page of the items, so the
+  // item itself is read by its name: it can be on any page.
+  const dataset: Dataset = await client.evals.datasets.get(id, { limit: 1 });
   if (dataset.kind !== "boxes")
     throw new Error(`datasets_image reads a boxes dataset; ${id} holds values`);
-  const item = (dataset.items ?? []).find(
-    (candidate) => candidate.name === name,
-  );
-  if (!item)
-    throw new Error(
-      `the dataset ${id} has no item ${JSON.stringify(name)}; datasets_coco lists the file_name of each image`,
-    );
+  const { item } = await client.evals.datasets
+    .item(id, { name })
+    .catch((error: unknown) => {
+      if (error instanceof LbbError && error.status === 404)
+        throw new Error(
+          `the dataset ${id} has no item ${JSON.stringify(name)}; datasets_coco lists the file_name of each image`,
+        );
+      throw error;
+    });
   if (!item.file)
     throw new Error(`the item ${JSON.stringify(name)} names no file`);
   const bytes = await client.files.content(item.file);
