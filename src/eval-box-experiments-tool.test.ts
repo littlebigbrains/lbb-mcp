@@ -100,6 +100,8 @@ const READS = [
   "box_experiment_verdicts",
   "gpus",
   "run_models",
+  "model_get",
+  "model_logs",
   "box_run_estimate",
   "box_run_logs",
 ];
@@ -668,6 +670,32 @@ test("lbb_evals lists the GPUs and the models, estimates a run, adds it, reads i
       assert.equal(last().method, "GET");
       assert.equal(last().path, path);
     }
+    // A trained model is read by its id.
+    const model = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "model_get", id: "mdl_0123456789abcdef01234567" },
+    });
+    assert.notEqual(model.isError, true, JSON.stringify(model));
+    assert.equal(last().method, "GET");
+    assert.equal(last().path, "/v1/evals/models/get");
+    assert.equal(last().query.id, "mdl_0123456789abcdef01234567");
+    const noId = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "model_get" },
+    });
+    assert.equal(noId.isError, true);
+    const logs = await client.callTool({
+      name: "lbb_evals",
+      arguments: {
+        action: "model_logs",
+        id: "mdl_0123456789abcdef01234567",
+        cursor: "c1.0",
+      },
+    });
+    assert.notEqual(logs.isError, true, JSON.stringify(logs));
+    assert.equal(last().path, "/v1/evals/models/logs");
+    assert.equal(last().query.id, "mdl_0123456789abcdef01234567");
+    assert.equal(last().query.cursor, "c1.0");
     const estimated = await client.callTool({
       name: "lbb_evals",
       arguments: { action: "box_run_estimate", dataset: "ds_1", run },
