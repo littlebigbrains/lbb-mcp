@@ -2,7 +2,7 @@
 // box_experiments_add_arm, box_experiments_verdict, box_experiment_verdicts and box_experiment_predictions). A box experiment scores models' uploaded predictions on a boxes dataset: one to 20 arms,
 // each a predictions file of the graph. Scoring spends no model budget and writes nothing to
 // the graph. The MCP server on the user's machine (stdio) can read a LOCAL predictions file and upload it first.
-// GPU runs (gpus, run_models, box_run_estimate, box_run_add, box_run_logs, box_run_cancel): an arm may run a model on a
+// GPU runs (gpus, run_models, model_get, box_run_estimate, box_run_add, box_run_logs, box_run_cancel): an arm may run a model on a
 // rented GPU. box_run_add spends the customer's prepaid balance, so its tool text tells the agent to show the estimate first.
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -391,7 +391,8 @@ export interface BoxRunArgs {
 }
 
 /**
- * `gpus` (the GPU types, with the live price and the stock), `run_models` (the models a run can use),
+ * `gpus` (the GPU types, with the live price and the stock), `run_models` (the models a run can use, with the
+ * recipes and the models this graph trained), `model_get` (one trained model with the state of its run),
  * `box_run_estimate` (seconds, the quote and `max_eur`), `box_run_add` (an arm that runs a model: it spends the
  * prepaid balance), `box_run_logs` and `box_run_cancel`.
  */
@@ -401,6 +402,7 @@ export function boxRunAction(
   action:
     | "gpus"
     | "run_models"
+    | "model_get"
     | "box_run_estimate"
     | "box_run_add"
     | "box_run_logs"
@@ -419,6 +421,10 @@ export function boxRunAction(
           return await target.compute.gpus();
         case "run_models":
           return await target.evals.runModels();
+        case "model_get":
+          if (!args.id)
+            throw new Error("model_get requires id (a model id, mdl_…)");
+          return await target.evals.getModel(args.id);
         case "box_run_estimate": {
           if (!args.dataset || !args.run)
             throw new Error(
