@@ -4,6 +4,17 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- `lbb_evals` has the action `gpu_runs`: every GPU run of the environment, arms and training
+  runs, in one page over many graphs, with the filters `task`, `status`, `graph_id`, `since`
+  and `until`. `status` `live` answers at once with the run that goes now. Each row of an arm
+  or of a scored model has the `console` link of its experiment. The `status` input also takes
+  `starting`, `resuming`, `uploading` and `live`, which only `gpu_runs` uses: `experiments`
+  refuses them.
+
+- `lbb_evals` `box_run_estimate` and `lbb_evals_manage` `box_run_add` take any `boxes` dataset. The tool text
+  no longer says that a dataset must be created `public`, and no longer lists
+  `run_data_not_allowed` among the refusals.
+
 - `lbb_evals` `datasets_image` finds any item of a `boxes` dataset. It looked only at the
   first page of the dataset's items, so an item after the first 100 answered that the
   dataset has no such item. It now reads the item by its name
