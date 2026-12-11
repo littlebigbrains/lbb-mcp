@@ -89,6 +89,16 @@ export interface LbbServerOptions {
    * environment, and the tool host removes it before the tool runs.
    */
   environmentArgument?: string;
+  /**
+   * The environment (its slug) that the console links of the examples tools
+   * name (`https://cloud.littlebigbrain.com/#/e/<environment>/g/<graph>/…`).
+   * Default: the `LBB_ENVIRONMENT` setting, else the environment of
+   * `LBB_BASE_URL` when that is a hosted endpoint; a link without one opens
+   * the page in the person's own environment.
+   */
+  consoleEnvironment?: string;
+  /** The console the links point to. Default: `https://cloud.littlebigbrain.com`. */
+  consoleBaseUrl?: string;
   /** Receives one event per tool call. Default: a JSON line on stderr. */
   log?: (event: Readonly<McpToolCallEvent>) => void;
   /** Query text only; fitting and rendering always use this same format. */
