@@ -88,7 +88,7 @@ const DATASET = {
 
 /** A stand-in server: a get answers one page of items (100 by default), as a
  * boxes dataset in the graph does; an item is read by its name. */
-async function setup(dataset = DATASET) {
+async function setup(dataset = DATASET, image: Uint8Array = PNG) {
   const calls: Call[] = [];
   const client = await connect(async (input, init) => {
     calls.push({ input, init: init ?? {} });
@@ -119,7 +119,7 @@ async function setup(dataset = DATASET) {
         ok: true,
         status: 200,
         text: async () => "",
-        arrayBuffer: async () => PNG.buffer.slice(0),
+        arrayBuffer: async () => image.buffer.slice(0) as ArrayBuffer,
       };
     return {
       ok: false,
@@ -236,6 +236,52 @@ test("datasets_image shows one image with its boxes", async () => {
   }
 });
 
+test("datasets_image draws the boxes on a PNG and says which colour is which label", async () => {
+  const { encodePng, decodePng } = await import("./png-draw.js");
+  const png = encodePng({
+    width: 60,
+    height: 20,
+    channels: 3,
+    pixels: new Uint8Array(60 * 20 * 3).fill(255),
+  });
+  const { client } = await setup(DATASET, png);
+  try {
+    const result = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "datasets_image", id: "ds_1", item: "plan-1" },
+    });
+    const content = result.content as (
+      | { type: "text"; text: string }
+      | { type: "image"; data: string; mimeType: string }
+    )[];
+    const head = JSON.parse((content[0] as { text: string }).text) as Record<
+      string,
+      any
+    >;
+    assert.equal(head.boxes_drawn, true);
+    assert.match(head.label_colors.window, /^#[0-9a-f]{6}$/);
+    const image = content[1] as { data: string; mimeType: string };
+    assert.equal(image.mimeType, "image/png");
+    const decoded = decodePng(
+      new Uint8Array(Buffer.from(image.data, "base64")),
+    );
+    assert.ok(decoded);
+    // The box [20, 0, 40, 4] of the item has its outline in the colour of its label.
+    const at = (20 * 1 + 0 * 60) * 3;
+    assert.notDeepEqual(
+      Array.from(decoded.pixels.subarray(at, at + 3)),
+      [255, 255, 255],
+    );
+    const inside = (30 * 1 + 2 * 60) * 3;
+    assert.deepEqual(
+      Array.from(decoded.pixels.subarray(inside, inside + 3)),
+      [255, 255, 255],
+    );
+  } finally {
+    await client.close();
+  }
+});
+
 test("datasets_image names the kind of a dataset that holds no images", async () => {
   const refused = async (kind: string) => {
     const { client, calls } = await setup({ ...DATASET, kind });
@@ -259,8 +305,11 @@ test("datasets_image names the kind of a dataset that holds no images", async ()
     }
   };
   assert.match(await refused("values"), /ds_1 holds values/);
-  const unknown = await refused("examples");
-  assert.match(unknown, /ds_1 is of kind "examples"/);
+  const examples = await refused("examples");
+  assert.match(examples, /ds_1 is an examples dataset/);
+  assert.match(examples, /lbb_examples/);
+  const unknown = await refused("futures");
+  assert.match(unknown, /ds_1 is of kind "futures"/);
   assert.match(unknown, /this tool does not support/);
   assert.doesNotMatch(unknown, /holds values/);
 });

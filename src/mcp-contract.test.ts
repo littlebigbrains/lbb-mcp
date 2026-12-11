@@ -26,6 +26,9 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
     "lbb_evals",
     "lbb_evals_delete",
     "lbb_evals_manage",
+    "lbb_examples",
+    "lbb_examples_delete",
+    "lbb_examples_manage",
     "lbb_files",
     "lbb_fit_sources",
     "lbb_fit_sources_delete",
@@ -308,7 +311,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "437462f0af42394e885a66f2e4f06680dc1581d13a45e3bc4b19a179e7649faa",
+    "26acbf2a878bdc6599b83e3d54bad9a9d25690458ffff7f96c6ef528e71a082b",
   );
   await client.close();
 });

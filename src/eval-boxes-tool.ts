@@ -3,6 +3,7 @@
 // disk, which does not fit an MCP answer: datasets_coco answers a summary, the COCO file itself when it fits, and
 // the commands that write the dataset with its images to a folder. datasets_image shows one image with its boxes.
 import { LbbError, type LbbClient, type Schemas } from "@littlebigbrain/client";
+import { PALETTE, type Rect, drawBoxes } from "./png-draw.js";
 import { HARD_OUTPUT_CHARS } from "./tool-contracts.js";
 
 type Coco = Schemas["EvalCocoExport"];
@@ -122,7 +123,9 @@ export async function itemImage(client: LbbClient, id: string, name: string) {
     throw new Error(
       kind === "values"
         ? `datasets_image reads a boxes dataset; ${id} holds values`
-        : `datasets_image reads a boxes dataset; ${id} is of kind ${JSON.stringify(kind)}, which this tool does not support`,
+        : kind === "examples"
+          ? `datasets_image reads a boxes dataset; ${id} is an examples dataset: read its examples with lbb_examples (examples, example)`
+          : `datasets_image reads a boxes dataset; ${id} is of kind ${JSON.stringify(kind)}, which this tool does not support`,
     );
   const { item } = await client.evals.datasets
     .item(id, { name })
@@ -137,6 +140,28 @@ export async function itemImage(client: LbbClient, id: string, name: string) {
     throw new Error(`the item ${JSON.stringify(name)} names no file`);
   const bytes = await client.files.content(item.file);
   const type = imageType(bytes);
+  const labels = item.labels ?? dataset.install?.labels ?? [];
+  const colorOf = (label: string): Rect["color"] =>
+    PALETTE[Math.max(0, labels.indexOf(label)) % PALETTE.length]!;
+  // Draw the boxes on the image: a PNG is decoded and the outlines painted, so the agent sees
+  // where each box lies. An ignore region is dashed grey.
+  const rects: Rect[] = [
+    ...(item.boxes ?? []).map((box) => ({
+      box: box.box as Rect["box"],
+      color: colorOf(box.label),
+    })),
+    ...(item.ignore ?? []).map((region) => ({
+      box: region.box as Rect["box"],
+      color: [128, 128, 128] as Rect["color"],
+      dashed: true,
+    })),
+  ];
+  const drawn =
+    type === "image/png" && rects.length > 0
+      ? drawBoxes(bytes, rects)
+      : undefined;
+  const shown = drawn && drawn.byteLength <= IMAGE_MAX_BYTES ? drawn : bytes;
+  const withBoxes = shown === drawn;
   const value = {
     dataset: id,
     item: item.name,
@@ -144,14 +169,36 @@ export async function itemImage(client: LbbClient, id: string, name: string) {
     width: item.width,
     height: item.height,
     status: item.status ?? "done",
-    labels: item.labels ?? dataset.install?.labels ?? [],
+    labels,
     boxes: item.boxes ?? [],
     ignore: item.ignore ?? [],
-    ...(type && bytes.byteLength <= IMAGE_MAX_BYTES
+    boxes_drawn: withBoxes,
+    ...(withBoxes
+      ? {
+          label_colors: Object.fromEntries(
+            labels.map((label) => [
+              label,
+              `#${colorOf(label)
+                .map((channel) => channel.toString(16).padStart(2, "0"))
+                .join("")}`,
+            ]),
+          ),
+          drawn_note:
+            "The image shows the boxes as outlines in the colours of label_colors and the ignore regions dashed grey.",
+        }
+      : {
+          not_drawn:
+            rects.length === 0
+              ? "the item has no boxes"
+              : type === "image/png"
+                ? "the PNG could not be drawn on (it is not 8-bit and plain, or too large)"
+                : "only PNG images are drawn on",
+        }),
+    ...(type && shown.byteLength <= IMAGE_MAX_BYTES
       ? {}
       : {
           image_omitted: type
-            ? `the image has ${bytes.byteLength} bytes, more than ${IMAGE_MAX_BYTES}`
+            ? `the image has ${shown.byteLength} bytes, more than ${IMAGE_MAX_BYTES}`
             : "the file is not a PNG, JPEG, GIF or WebP image",
         }),
   };
@@ -159,10 +206,10 @@ export async function itemImage(client: LbbClient, id: string, name: string) {
     | { type: "text"; text: string }
     | { type: "image"; data: string; mimeType: string }
   )[] = [{ type: "text", text: JSON.stringify(value, null, 2) }];
-  if (type && bytes.byteLength <= IMAGE_MAX_BYTES)
+  if (type && shown.byteLength <= IMAGE_MAX_BYTES)
     content.push({
       type: "image",
-      data: Buffer.from(bytes).toString("base64"),
+      data: Buffer.from(shown).toString("base64"),
       mimeType: type,
     });
   return { content, structuredContent: value };

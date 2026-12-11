@@ -172,6 +172,9 @@ its original identifiers; inspect it with SPARQL when choosing query predicates.
 | `lbb_commit` | Write legacy JSON facts, explicitly commit versioned records, retract facts, or record search feedback. |
 | `lbb_configure` | Define record types and relationships, list and apply ontology starters (CRM, documents, work), publish validation rules, or keep the graph's notes and worked examples for questions in plain words (`get_rewrite_profile`, `set_rewrite_profile`). |
 | `lbb_evals` | Label query results and check whether later queries return the expected answers. Read the model checks of a graph, and agree with or correct a check that the user confirmed. |
+| `lbb_examples` | Read examples datasets: small sets of named slots (an image, a page, a text, a pair of answers) with annotations on them, under a task profile that people label in the console. Datasets, one dataset with its labels, raters, queues and agreement, the examples of a queue, one example by detail level, its history, and the profile. Every answer is one line of JSON with a console URL. |
+| `lbb_examples_manage` | Make an examples dataset from a template or a profile, change its profile, save up to 50 examples (an agent's annotations are tagged `via: mcp`), ask people to label with one console link per rater, and settle disagreements with an owner pick. An action whose server route is not shipped answers `not_available`. |
+| `lbb_examples_delete` | Delete an examples dataset, once the person approves. |
 | `lbb_model_choice` | Read which model each use runs (question answers, query routing, search rerank, ontology fit, eval labels), and the trials that test other models against the graph's ground truth. |
 | `lbb_model_choice_manage` | Start or stop a trial, switch a use to a tested model that meets the bar, or revert to LBB's model. |
 | `lbb_models` | Compare retrieval settings, read model training datasets, or read a month of managed-model activity. |

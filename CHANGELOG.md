@@ -4,6 +4,40 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- `lbb_evals` has the action `gpu_runs`: every GPU run of the environment, arms and training
+  runs, in one page over many graphs, with the filters `task`, `status`, `graph_id`, `since`
+  and `until`. `status` `live` answers at once with the run that goes now. Each row of an arm
+  or of a scored model has the `console` link of its experiment. The `status` input also takes
+  `starting`, `resuming`, `uploading` and `live`, which only `gpu_runs` uses: `experiments`
+  refuses them.
+
+- `lbb_evals` `box_run_estimate` and `lbb_evals_manage` `box_run_add` take any `boxes` dataset. The tool text
+  no longer says that a dataset must be created `public`, and no longer lists
+  `run_data_not_allowed` among the refusals.
+
+- Three tools for examples datasets: `lbb_examples` (read), `lbb_examples_manage` (write) and
+  `lbb_examples_delete`. A dataset of kind `examples` holds small sets of named slots (an image, a
+  page, a text, a pair of answers) with annotations on them, under a task profile that people label
+  in the console. Every answer is one line of JSON, `{summary, data, counts, truncated, next,
+  console}`, with `console` a full URL. `compact` shows no gold geometry and no judgment id,
+  `standard` adds the selector types, `full` adds geometry, judgment ids and `derived_from`. The
+  fields `labels`, `policy`, `rights`, `dropped`, `excluded` and `test_only` are never cut.
+  `examples_save` tags what an agent writes `via: mcp`, and takes the `properties` of the example
+  itself. `lbb_examples_delete` asks the person first, as the other delete tools do.
+- While the server's examples setting is off, every call that reads or writes an examples dataset
+  answers 409 `examples_not_enabled`, with plain words: nothing was read or written, and retrying
+  does not help. A server of an older version has no examples routes and answers 404 `not_found`
+  with the same plain words. `datasets` still answers (the server's list leaves out examples
+  datasets). `lbb_examples_delete` asks nobody and deletes nothing.
+- `releases`, `release`, `policy_check`, `measurements`, `upload`, `import`, `propose`, `verdict`,
+  `release_create` and `rights_draft`, and `lbb_examples_delete` with `target: release`, answer
+  `not_available` until their server routes ship; nothing is sent. `details.arrives` says when.
+- `lbb_evals` `datasets_image` draws the boxes of the item on a PNG image: an outline in a colour per
+  label (the answer's `label_colors`), ignore regions dashed grey. Another image type is shown as it is.
+- The `console` field of every box experiment answer is a full URL
+  (`https://cloud.littlebigbrain.com/#/…/evals/experiments/<id>`), with the environment and the graph
+  when the host knows them (`consoleEnvironment` option, `LBB_ENVIRONMENT`, or a hosted `LBB_BASE_URL`).
+
 - `lbb_evals` `datasets_image` finds any item of a `boxes` dataset. It looked only at the
   first page of the dataset's items, so an item after the first 100 answered that the
   dataset has no such item. It now reads the item by its name
