@@ -60,6 +60,9 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   lbb_evals: "Read evals",
   lbb_evals_manage: "Manage evals",
   lbb_evals_delete: "Delete eval dataset",
+  lbb_datasets: "Read datasets",
+  lbb_datasets_manage: "Manage datasets",
+  lbb_datasets_delete: "Delete dataset",
   lbb_reviews: "Read reviews",
   lbb_reviews_manage: "Manage reviews",
   lbb_sandboxes: "Read sandboxes",
@@ -846,7 +849,7 @@ export const boxRunSchema = z
       .max(1000)
       .optional()
       .describe(
-        "The most the run can charge, EUR with VAT, two decimals (default 10). The run holds what it can charge from the prepaid balance.",
+        "The most the run can charge, in the currency of the account's prepaid balance (EUR with VAT, or USD before tax), two decimals (default 10). The run holds what it can charge from the prepaid balance.",
       ),
     max_minutes: z
       .number()
@@ -855,6 +858,233 @@ export const boxRunSchema = z
       .max(720)
       .optional()
       .describe("The longest the GPU is held, in minutes (default 120)"),
+  })
+  .strict();
+
+/** A dataset of a training run, and what it is for. */
+export const modelDatasetSchema = z
+  .object({
+    id: z.string().min(1).describe("A dataset of kind boxes (ds_…)"),
+    role: z
+      .enum(["train", "val"])
+      .describe(
+        "train: the run trains on its items. val: the recipe validates on them. At least one dataset is train.",
+      ),
+    weight: z
+      .number()
+      .gt(0)
+      .optional()
+      .describe(
+        "The dataset's share of the training mix, more than 0 (default 1). Only a train dataset has one; the shares are relative to each other.",
+      ),
+    release: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "model_start only: the frozen version of the dataset the run used (rel_…).",
+      ),
+    rows: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe("model_start only: the rows of the dataset the run used."),
+  })
+  .strict();
+
+/** A dataset the model is evaluated on in the same pod, and where the result goes. */
+export const modelEvaluateSchema = z
+  .object({
+    dataset: z
+      .string()
+      .min(1)
+      .describe(
+        "A dataset of kind boxes that shares no image with the training datasets (train_eval_overlap)",
+      ),
+    experiment: z
+      .string()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        "A box experiment (exp_…) on that dataset that gets an arm of the model's predictions. Default: a new experiment.",
+      ),
+  })
+  .strict();
+
+/** The base of a model that ran outside LBB. */
+export const modelBaseSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(200)
+      .describe("The name of the base weights (Qwen/Qwen3-VL-8B-Instruct)"),
+    revision: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("A commit of the weights repository, or a version"),
+    family: z.string().min(1).max(100).optional().describe("qwen3-vl"),
+    params: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("The parameter count of the base"),
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional()
+      .describe("The SHA-256 of the base weights, when known"),
+  })
+  .strict();
+
+/** The model a model that ran outside LBB started from or resumed. */
+export const modelParentSchema = z
+  .object({
+    model: z
+      .string()
+      .min(1)
+      .describe("The parent's id (mdl_…) or its name, in this graph"),
+    relation: z
+      .enum(["finetuned_from", "continued_from"])
+      .optional()
+      .describe("Default finetuned_from"),
+  })
+  .strict();
+
+/** One reward function of a reinforcement-learning model. */
+export const modelRewardSchema = z
+  .object({
+    kind: z.enum(["scorer", "verifier", "judge", "code"]),
+    ref: z
+      .string()
+      .min(1)
+      .max(500)
+      .describe(
+        "What it refers to: id#version of a scorer, verifier:<digest>, judge:<provider/model>@<rubric digest> or code:<digest>",
+      ),
+    weight: z
+      .number()
+      .optional()
+      .describe("Its weight in the sum of the rewards (default 1)"),
+    params: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
+/** The code that made a model: LBB keeps these facts, not the code. */
+export const modelCodeSchema = z
+  .object({
+    commit: z.string().min(1).optional().describe("The commit"),
+    dirty: z
+      .boolean()
+      .optional()
+      .describe("The working tree had changes the commit does not hold"),
+    command: z.string().min(1).max(2_000).optional().describe("The command"),
+    diff_digest: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The digest of the diff of a dirty tree"),
+    digest: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The digest of the code tree, when there is no git"),
+  })
+  .strict();
+
+/** Where a model that ran outside LBB was trained. */
+export const modelComputeSchema = z
+  .object({
+    supplier: z.string().min(1).optional().describe("runpod, local, …"),
+    gpu: z.string().min(1).optional(),
+    count: z.number().int().positive().optional().describe("How many GPUs"),
+    region: z.string().min(1).optional(),
+  })
+  .strict();
+
+/** The figures of the training of a model that ran outside LBB; a figure not known is left out. */
+export const modelFiguresSchema = z
+  .object({
+    steps_done: z.number().int().nonnegative().optional(),
+    steps_planned: z.number().int().nonnegative().optional(),
+    epochs: z.number().nonnegative().optional(),
+    images_seen: z.number().int().nonnegative().optional(),
+    train_seconds: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+/** What the training of a model that ran outside LBB cost, as the caller reports it. */
+export const modelCostSchema = z
+  .object({
+    amount: z
+      .number()
+      .nonnegative()
+      .describe("In whole units of the currency, not cents"),
+    currency: z.enum(["eur", "usd"]),
+    source: z
+      .enum(["reported", "unknown"])
+      .optional()
+      .describe("reported (default) or unknown"),
+  })
+  .strict();
+
+/** An output of a model that ran outside LBB: a file of the graph by SHA-256, or an object outside LBB with its uri. */
+export const modelOutputSchema = z
+  .object({
+    kind: z.enum([
+      "weights",
+      "adapter",
+      "config",
+      "metrics",
+      "log",
+      "samples",
+      "rewards",
+      "code",
+      "other",
+    ]),
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .describe("The SHA-256 of the file (64 lowercase hex characters)"),
+    uri: z
+      .string()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe(
+        "Where an object outside LBB is (s3://…, https://…), when the file is not a file of the graph",
+      ),
+  })
+  .strict();
+
+/** The most metric points one model_log sends. */
+export const METRIC_POINTS_BATCH_MAX = 1_000;
+
+/** One metric point of a model that ran outside LBB. */
+export const metricPointSchema = z
+  .object({
+    step: z.number().int().nonnegative(),
+    name: z
+      .string()
+      .regex(/^[a-z0-9_./-]{1,100}$/)
+      .describe("[a-z0-9_./-], 1 to 100 characters (train/loss)"),
+    value: z.number(),
+    at: z
+      .number()
+      .int()
+      .optional()
+      .describe("When it was logged, in milliseconds since the Unix epoch"),
+    context: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe(
+        "What the point is about (split, release): at most 8 pairs. A point is one per step, name and context.",
+      ),
   })
   .strict();
 

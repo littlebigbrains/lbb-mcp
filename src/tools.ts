@@ -23,6 +23,8 @@ import { registerRdfTool } from "./rdf-tool.js";
 import { commitRecordsTool } from "./records-write.js";
 import { registerFilesTool } from "./files-tool.js";
 import { cocoSummary, fetchCommands, itemImage } from "./eval-boxes-tool.js";
+import { consoleScope } from "./examples-answer.js";
+import { registerExamplesTools } from "./examples-tool.js";
 import { registerReviewsTools } from "./reviews-tool.js";
 import { registerSandboxesTools, sandboxesEnabled } from "./sandboxes-tool.js";
 import {
@@ -40,6 +42,7 @@ import {
   boxRunAction,
   boxVerdictAction,
 } from "./eval-box-experiments-tool.js";
+import { externalModelAction } from "./eval-external-model-tool.js";
 import { queryTiming, type LbbServerOptions } from "./query-observer.js";
 import {
   DESTRUCTIVE,
@@ -53,6 +56,18 @@ import {
   boxArmSchema,
   boxMatchingSchema,
   boxRunSchema,
+  METRIC_POINTS_BATCH_MAX,
+  metricPointSchema,
+  modelBaseSchema,
+  modelCodeSchema,
+  modelComputeSchema,
+  modelCostSchema,
+  modelDatasetSchema,
+  modelEvaluateSchema,
+  modelFiguresSchema,
+  modelOutputSchema,
+  modelParentSchema,
+  modelRewardSchema,
   evalDatasetItemSchema,
   experimentArmSchema,
   evalLabelItemSchema,
@@ -172,7 +187,11 @@ const EVALS_READ_ACTIONS = [
   "box_experiment_verdicts",
   "box_experiment_predictions",
   "gpus",
+  "gpu_runs",
   "run_models",
+  "model_get",
+  "model_logs",
+  "model_estimate",
   "box_run_estimate",
   "box_run_logs",
 ] as const;
@@ -196,6 +215,13 @@ const EVALS_WRITE_ACTIONS = [
   "box_experiments_create",
   "box_experiments_add_arm",
   "box_experiments_verdict",
+  "model_train",
+  "model_cancel",
+  "model_continue",
+  "model_start",
+  "model_log",
+  "model_finish",
+  "model_note",
   "box_run_add",
   "box_run_cancel",
 ] as const;
@@ -209,6 +235,7 @@ export function registerLbbTools(
   registerRdfTool(host, client);
   registerFilesTool(host, client);
   registerReviewsTools(host, client);
+  registerExamplesTools(host, client, options);
   if (sandboxesEnabled(options.sandboxes)) registerSandboxesTools(host, client);
   host.register(
     "lbb_inspect",
@@ -2132,7 +2159,7 @@ export function registerLbbTools(
             .array(z.union([evalLabelItemSchema, evalDatasetItemSchema]))
             .optional()
             .describe(
-              "label: several results at once, each {id, valid, note}. datasets_create, datasets_items: the examples of a values dataset, at most 500, each {name, text, values, leave_out, iri, case}; values and leave_out hold {property, value, accept, stated, quote, reason, source}; source says which person's answer gave a label (kind test or review, id, at): send it back as read, or leave it out.",
+              "label: several results at once, each {id, valid, note}. datasets_create, datasets_items: the items of a values dataset, at most 500, each {name, text, values, leave_out, iri, case}; values and leave_out hold {property, value, accept, stated, quote, reason, source}; source says which person's answer gave a label (kind test or review, id, at): send it back as read, or leave it out.",
             ),
           by: z
             .string()
@@ -2310,7 +2337,7 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "datasets_get, datasets_export, datasets_coco, datasets_image, datasets_item, datasets_items, datasets_labels: the dataset's id (ds_…). experiment, experiments_cancel, box_experiment, box_experiments_add_arm, box_run_add, box_run_logs, box_run_cancel: the experiment's id (exp_…). answer_test, answer_tests_cancel: the test's id (atest_…).",
+              "datasets_get, datasets_export, datasets_coco, datasets_image, datasets_item, datasets_items, datasets_labels: the dataset's id (ds_…). experiment, experiments_cancel, box_experiment, box_experiments_add_arm, box_run_add, box_run_logs, box_run_cancel: the experiment's id (exp_…). model_get, model_log, model_finish, model_note: a model's id (mdl_…), the one model_start answered. model_logs, model_cancel, model_continue: the trained model's id (mdl_…). answer_test, answer_tests_cancel: the test's id (atest_…).",
             ),
           step: z
             .number()
@@ -2353,7 +2380,7 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "datasets, datasets_get, experiments, box_experiments: the next_cursor of the page before.",
+              "datasets, datasets_get, experiments, box_experiments, gpu_runs, model_logs, box_run_logs: the next_cursor of the page before.",
             ),
           as_of_commit_seq: z
             .number()
@@ -2405,7 +2432,7 @@ export function registerLbbTools(
             .string()
             .optional()
             .describe(
-              "experiments_estimate, experiments_create: the dataset (ds_…) whose items both arms run. box_experiments_create: the dataset (ds_…, kind boxes) the arms are scored on. box_run_estimate: the dataset (it must have been created public). experiments, box_experiments: only the experiments on this dataset.",
+              "experiments_estimate, experiments_create: the dataset (ds_…) whose items both arms run. box_experiments_create: the dataset (ds_…, kind boxes) the arms are scored on. box_run_estimate: the dataset (kind boxes). experiments, box_experiments: only the experiments on this dataset.",
             ),
           b: experimentArmSchema
             .optional()
@@ -2428,8 +2455,216 @@ export function registerLbbTools(
           run: boxRunSchema
             .optional()
             .describe(
-              "box_run_estimate, box_run_add: the run: {model, gpu, region, max_eur?, max_minutes?}. model from run_models, gpu and region from gpus.",
+              "box_run_estimate, box_run_add: the run: {model, gpu, region, max_eur?, max_minutes?}. model from run_models (a trained model only when its status is done), gpu and region from gpus.",
             ),
+          recipe: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              "model_estimate, model_train: a recipe of run_models (task train).",
+            ),
+          datasets: z
+            .array(modelDatasetSchema)
+            .min(1)
+            .max(50)
+            .optional()
+            .describe(
+              "model_estimate, model_train: the datasets the run reads, each {id, role, weight?}: at least one with role train (the run trains on it), role val for what the recipe validates on. Each is a dataset of kind boxes. model_start: the datasets the model used, each {id, role, weight?, release?, rows?} (release = rel_…, the frozen version it used; at most 50).",
+            ),
+          evaluate: z
+            .array(modelEvaluateSchema)
+            .min(1)
+            .optional()
+            .describe(
+              "model_train: datasets the recipe predicts on with the final weights, in the same pod, each {dataset, experiment?}. Each becomes an arm of a box experiment, with the model's id as its model; a dataset shares no image with the training datasets. An estimate does not take it.",
+            ),
+          gpu: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              "model_estimate, model_train, model_continue: a GPU type of gpus (its id). model_continue: with region; leave both out to use those of the model it continues.",
+            ),
+          region: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              "model_estimate, model_train, model_continue: a region of that GPU, from gpus (its id).",
+            ),
+          params: z
+            .record(z.string(), z.string())
+            .optional()
+            .describe(
+              "model_estimate, model_train: the recipe's params, as strings (an unknown key is refused with train_recipe_param). box_run_add: the settings the arm's run was made with, kept on the arm (at most 50 entries, a key of at most 100 characters and a value of at most 500). model_continue takes none: it keeps the params of the model it continues. model_start, model_log, model_finish: the model's params, as strings (at most 200 in all); a param does not change once it is logged (409 param_conflict), and the same value again changes nothing.",
+            ),
+          max_eur: z
+            .number()
+            .gt(0)
+            .max(1000)
+            .optional()
+            .describe(
+              "model_train, model_continue (with gpu and region): the most the run can charge for all its pods, in the currency of the account's prepaid balance (EUR with VAT, or USD before tax), two decimals (default 10). The same amount is held back from the prepaid balance. An estimate does not take it: its max_cost is for the default.",
+            ),
+          max_minutes: z
+            .number()
+            .int()
+            .min(1)
+            .max(720)
+            .optional()
+            .describe(
+              "model_train, model_continue (with gpu and region): the most pod time the run bills in all, in minutes (default 120). An estimate does not take it.",
+            ),
+          idempotency_key: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              "model_train, model_continue, model_cancel: a stable key of yours, so a retry after a lost answer holds and charges nothing twice. model_start: a stable key of yours, so a retry after a lost answer starts nothing twice (the name already does that). Default: the server's client makes one for each call.",
+            ),
+          group: z
+            .string()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe(
+              "model_start: a series the model belongs to (letters, digits and . _ : @ + / -).",
+            ),
+          tags: z
+            .array(z.string().min(1).max(50))
+            .max(20)
+            .optional()
+            .describe(
+              "model_start, model_log, model_note: keywords of the model (at most 20; added to the ones it has).",
+            ),
+          base: modelBaseSchema
+            .optional()
+            .describe(
+              "model_start: the weights the model started from: {name, revision?, family?, params?, sha256?}.",
+            ),
+          architecture: z
+            .string()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe(
+              "model_start: the architecture (for example a name and its adapter).",
+            ),
+          method: z
+            .string()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe(
+              "model_start: the method, lower case: fine-tune, lora, sft, dpo, grpo, …",
+            ),
+          parent: modelParentSchema
+            .optional()
+            .describe(
+              "model_start: the model this one started from or resumed: {model = its id or name, relation? = finetuned_from (default) or continued_from}.",
+            ),
+          control: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              "model_start: the model this one is meant to differ from (its id or name, in this graph).",
+            ),
+          factor_declared: z
+            .array(
+              z.enum([
+                "data",
+                "base",
+                "method",
+                "params",
+                "seed",
+                "code",
+                "compute",
+              ]),
+            )
+            .optional()
+            .describe(
+              "model_start: the factor families the author means to change against the control.",
+            ),
+          hypothesis: z
+            .string()
+            .max(2_000)
+            .optional()
+            .describe(
+              "model_start, model_note: what the author expects, at most 2,000 characters (model_note replaces it).",
+            ),
+          notes: z
+            .string()
+            .max(10_000)
+            .optional()
+            .describe(
+              "model_start, model_note: free notes on the model, at most 10,000 characters (model_note replaces them).",
+            ),
+          reward: z
+            .array(modelRewardSchema)
+            .max(20)
+            .optional()
+            .describe(
+              "model_start: the reward functions of a reinforcement-learning model, each {kind = scorer, verifier, judge or code, ref, weight?, params?}.",
+            ),
+          non_semantic: z
+            .array(z.string().min(1))
+            .optional()
+            .describe(
+              "model_start, model_log, model_finish: the keys of params that do not change what the model is (a save interval, a worker count): they stay out of the factor digest.",
+            ),
+          seed: z
+            .number()
+            .int()
+            .optional()
+            .describe("model_start: the random seed of the run."),
+          code: modelCodeSchema
+            .optional()
+            .describe(
+              "model_start: the code that made the model: {commit?, dirty?, command?, diff_digest?, digest?}. LBB keeps these facts, not the code.",
+            ),
+          compute: modelComputeSchema
+            .optional()
+            .describe(
+              "model_start: where it was trained: {supplier?, gpu?, count?, region?}.",
+            ),
+          points: z
+            .array(metricPointSchema)
+            .min(1)
+            .max(METRIC_POINTS_BATCH_MAX)
+            .optional()
+            .describe(
+              "model_log: metric points, 1 to 1,000 in a call, each {step, name, value, at?, context?}. A name is [a-z0-9_./-], 1 to 100 characters. A point is one per step, name and context: one sent again is counted in duplicates and the later value wins.",
+            ),
+          figures: modelFiguresSchema
+            .optional()
+            .describe(
+              "model_log, model_finish: {steps_done?, steps_planned?, epochs?, images_seen?, train_seconds?}; leave out a figure you do not know.",
+            ),
+          cost: modelCostSchema
+            .optional()
+            .describe(
+              "model_finish: what the training cost, as you report it: {amount (whole units, not cents), currency = eur or usd, source? = reported (default) or unknown}.",
+            ),
+          outputs: z
+            .array(modelOutputSchema)
+            .max(100)
+            .optional()
+            .describe(
+              "model_log, model_finish: files the model made, each {kind = weights, adapter, config, metrics, log, samples, rewards, code or other, sha256, uri?}: a file of the graph by its SHA-256, or an object outside LBB with its uri.",
+            ),
+          decision: z
+            .enum(["keep", "drop", "park"])
+            .optional()
+            .describe(
+              "model_note: the owner's decision about the model. Set it only when the user decided.",
+            ),
+          decision_note: z
+            .string()
+            .max(2_000)
+            .optional()
+            .describe("model_note: why, replacing the note on the decision."),
           matching: boxMatchingSchema
             .optional()
             .describe(
@@ -2459,14 +2694,52 @@ export function registerLbbTools(
               "experiments_estimate, experiments_create: the cost limit of both arms in US dollars (default 5). answer_tests_estimate, answer_tests_create: the cost limit of the test (default 15).",
             ),
           status: z
-            .enum(["queued", "running", "done", "failed", "cancelled"])
+            .enum([
+              "planned",
+              "queued",
+              "starting",
+              "running",
+              "resuming",
+              "uploading",
+              "done",
+              "failed",
+              "cancelled",
+              "stopped",
+              "live",
+            ])
             .optional()
-            .describe("experiments: only the experiments with this status."),
+            .describe(
+              "experiments: only the experiments with this status (queued, running, done, failed or cancelled). gpu_runs: only the runs with this status, or live: every status that has not ended. model_start: planned (a model of a plan, not started) or running (the default). model_finish: how the model ended: done, failed or stopped.",
+            ),
+          task: z
+            .enum(["detect", "train"])
+            .optional()
+            .describe(
+              "gpu_runs: only the arm runs (detect) or only the training runs (train). Absent: both.",
+            ),
+          graph_id: z
+            .string()
+            .optional()
+            .describe(
+              "gpu_runs: only the runs of this graph. (graph selects the graph of the call; this one filters the environment's runs.)",
+            ),
+          since: z
+            .string()
+            .optional()
+            .describe(
+              "gpu_runs: only the runs created at or after this time (RFC 3339).",
+            ),
+          until: z
+            .string()
+            .optional()
+            .describe(
+              "gpu_runs: only the runs created before this time (RFC 3339).",
+            ),
           name: z
             .string()
             .optional()
             .describe(
-              "datasets_create: the dataset's name. box_experiments_create: the experiment's name (default: the dataset's).",
+              "datasets_create: the dataset's name. box_experiments_create: the experiment's name (default: the dataset's). model_train, model_continue: the new model's name (letters, digits and . _ : @ -); a name is one model in a graph, so the same request again answers the model as it stands. model_start: the model's name, the same rule: the same name is the same model.",
             ),
           kind: z
             .enum(["values"])
@@ -2550,6 +2823,36 @@ export function registerLbbTools(
         arms,
         arm,
         run: gpuRun,
+        recipe,
+        datasets: modelDatasets,
+        evaluate,
+        gpu,
+        region,
+        params,
+        max_eur,
+        max_minutes,
+        idempotency_key,
+        group,
+        tags,
+        base,
+        architecture,
+        method,
+        parent,
+        control,
+        factor_declared,
+        hypothesis,
+        notes,
+        reward,
+        non_semantic,
+        seed,
+        code,
+        compute,
+        points,
+        figures,
+        cost,
+        outputs,
+        decision,
+        decision_note,
         matching,
         baseline,
         max_items,
@@ -2560,6 +2863,10 @@ export function registerLbbTools(
         rewordings,
         replays,
         status,
+        task,
+        graph_id,
+        since,
+        until,
         name,
         kind,
         install,
@@ -2570,6 +2877,23 @@ export function registerLbbTools(
       }) => {
         if (action === "experiments") {
           const experiments = scoped(client, graph).evals.experiments;
+          // The status of a run (starting, uploading, resuming, live) and of a model
+          // that ran outside LBB (planned, stopped) is no status of an experiment.
+          const experimentStatus =
+            status === "planned" ||
+            status === "starting" ||
+            status === "resuming" ||
+            status === "uploading" ||
+            status === "stopped" ||
+            status === "live"
+              ? undefined
+              : status;
+          if (status !== undefined && experimentStatus === undefined)
+            return errorResult(
+              new Error(
+                "experiments: status is queued, running, done, failed or cancelled",
+              ),
+            );
           return runPage(
             client,
             "lbb_evals.experiments",
@@ -2579,15 +2903,64 @@ export function registerLbbTools(
               experiments.list({
                 workflow,
                 dataset,
-                status,
+                status: experimentStatus,
                 limit: pageSize,
                 cursor,
               }),
           );
         }
         if (
+          action === "model_start" ||
+          action === "model_log" ||
+          action === "model_finish" ||
+          action === "model_note"
+        ) {
+          return externalModelAction(
+            client,
+            scoped(client, graph),
+            action,
+            {
+              id,
+              name,
+              status,
+              group,
+              tags,
+              base,
+              architecture,
+              method,
+              parent,
+              control,
+              factor_declared,
+              hypothesis,
+              notes,
+              datasets: modelDatasets,
+              reward,
+              params,
+              non_semantic,
+              seed,
+              code,
+              compute,
+              points,
+              figures,
+              cost,
+              outputs,
+              decision,
+              decision_note,
+              idempotency_key,
+            },
+            detail,
+          );
+        }
+        if (
           action === "gpus" ||
+          action === "gpu_runs" ||
           action === "run_models" ||
+          action === "model_get" ||
+          action === "model_logs" ||
+          action === "model_estimate" ||
+          action === "model_train" ||
+          action === "model_cancel" ||
+          action === "model_continue" ||
           action === "box_run_estimate" ||
           action === "box_run_add" ||
           action === "box_run_logs" ||
@@ -2597,8 +2970,31 @@ export function registerLbbTools(
             client,
             scoped(client, graph),
             action,
-            { id, dataset, arm_name, run: gpuRun, cursor },
+            {
+              id,
+              dataset,
+              arm_name,
+              run: gpuRun,
+              params,
+              name,
+              recipe,
+              datasets: modelDatasets,
+              evaluate,
+              gpu,
+              region,
+              max_eur,
+              max_minutes,
+              idempotency_key,
+              cursor,
+              limit,
+              status,
+              task,
+              graph_id,
+              since,
+              until,
+            },
             detail,
+            consoleScope(client, graph, options),
           );
         }
         if (action === "box_experiments") {
@@ -2609,7 +3005,12 @@ export function registerLbbTools(
             detail,
             pageLimit(detail, limit, BOX_EXPERIMENTS_PAGE_MAX),
             (pageSize) =>
-              boxExperimentsPage(target, { dataset, cursor }, pageSize),
+              boxExperimentsPage(
+                target,
+                { dataset, cursor },
+                pageSize,
+                consoleScope(client, graph, options),
+              ),
           );
         }
         if (
@@ -2624,6 +3025,7 @@ export function registerLbbTools(
             action,
             { id, dataset, name, matching, arms, arm, baseline },
             detail,
+            consoleScope(client, graph, options),
           );
         }
         if (
@@ -2637,6 +3039,7 @@ export function registerLbbTools(
             action,
             { id, arm_name, item, n, verdict, fix, limit, cursor },
             detail,
+            consoleScope(client, graph, options),
           );
         }
         if (action === "datasets") {
@@ -2915,13 +3318,13 @@ export function registerLbbTools(
   };
   registerEvals(
     "lbb_evals",
-    "Read managed evals: ground truth for the questions an app asks and the searches it runs. The writes (labels, goldens, runs, reviews, diagnoses, answer tests, datasets, experiments) are in lbb_evals_manage. A query run with `request` (lbb_query, also mode=question) records a trace: the question, the query that answered it, the type of that query (`query_type`: sparql, hybrid = search by meaning with conditions, search = search by meaning alone) and one item per result (hit or row); trace reads it back with the item ids. summary, traces, goldens, results, and settings read state; results with runner reads the runs that run_answers sent. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. Model checks: a judge model checks a sample of the model calls LBB makes for the graph (rerank, route, ask = the answer of a question, rewrite, fit, propose, label). checks_summary reads a month per job and model (checks, score, right, partly, wrong, reviews) and the judge's agreement with people; checks lists the month's checks, newest first, with the judge's verdict, score and reason and the ground truth (`truth`). diagnosis reads the stored result of a diagnose (call_id): outcome, summary, next_steps and evidence. Answer tests check a change before anyone applies it. answer_tests lists them (call_id: one call's); answer_test (id, atest_…) reads one; answer_tests_estimate shows the cost of one with the same arguments as answer_tests_create: show the user the figures before anyone starts it. Poll answer_test (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. Datasets: named sets of examples with the outputs a correct run gives, which workflow tests and template evals share. The kind values holds per item an input text (name, text, iri), the property values a correct run writes (values) and those it must leave out (leave_out). datasets lists the graph's datasets, newest first, without their items (one page with next_cursor); datasets_get reads one (id) with its items (a boxes dataset keeps its items in the graph, so it answers one page: limit, 100 by default and at most 500, and cursor = the next_cursor of the page before); datasets_export returns it as a template's samples, records (records.json) and expected (expected.json). The kind boxes holds images with labelled boxes: per item a file (the SHA-256 of an image file of the graph), width, height, boxes and ignore regions ({label, box: [x0, y0, x1, y1]} in pixels), labels (the labels it is labelled for) and status (todo, done, skipped; score done items only). datasets_coco summarises a boxes dataset in the COCO object detection format (counts per label and status, a sample of images with their boxes, the COCO file when it fits) and gives the commands that write the whole dataset with its images to a folder for an experiment: run fetch.python (the Python SDK's download) or fetch.curl in the user's shell, not through this tool. datasets_image shows one image (id, item = its file_name) with its boxes. datasets_item reads one item (id, item = its name) with its boxes and who saved each; as_of_commit_seq reads it as the save at that graph commit left it, the history of an image. Experiments: two configurations of a workflow, A and B, on the items of a dataset, with the difference of B against A and its 95% interval. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. experiments_estimate shows the cost first (items, the cost of both arms, the limit, the budget left): show the user the figures before anyone starts one. experiment (id) reads one: read report.delta with ci_low and ci_high (outcome too_few under 10 items, else better, worse or same) and the item rows. experiments lists them (workflow, dataset, status, one page with next_cursor). Box experiments: models' uploaded predictions on a boxes dataset, scored on the server. A score spends no model budget and writes nothing to the graph. box_experiments lists them (dataset, one page with next_cursor). box_experiment (id, optionally baseline = the name of the arm the others are compared with, default the first) reads the report: per arm and label precision, recall and F1 with tp, fp and fn at matching.confidence, the error types (false positives: duplicate, localisation, class, background; misses: localisation, class, low_confidence, missed), the best threshold of a sweep, each arm's F1 minus the baseline's with a paired bootstrap 95% interval over the images (outcome better, worse or same; too_few under 10 images), and right_below_threshold, the verdicts right on predictions below the threshold. The best threshold was chosen on the scored items themselves, so say that its F1 is optimistic. The report follows the dataset's labels and counts only items with status done. detail=full adds the whole report with every sweep. A box experiment resolves an arm's labels with the dataset's current list: after a dataset label is renamed (lbb_evals_manage datasets_labels) a JSONL arm (label names) scores 0 on the new name until its predictions are uploaded again, and a coco_results arm (category ids, the label's place in the list) means other labels after a reorder or a removal. box_experiment_predictions (id, arm_name, item = the item's name or its file's SHA-256) lists an arm's predictions on one image with their place n, box, confidence and verdict. box_experiment_verdicts (id, optionally arm_name, item, verdict, one page with next_cursor) reads the verdicts people gave. Every answer has console, the console path of the experiment (#/evals/experiments/<id>): show it to the user. State which model and which dataset the figures are of. GPU runs: an arm may run a model on a rented GPU instead of carrying uploaded predictions; the run uploads its own and the arm is scored like any arm. gpus lists the GPU types in Europe with the live price in EUR an hour (VAT included) and the stock of each region (high, medium, low, none). run_models lists the models the operator lets people run (id, name, the GPU memory it needs). box_run_estimate (dataset, run = {model, gpu, region}) gives the seconds, a quote that holds its price for 5 minutes and max_eur, the most a run with the default limits charges: show the user these figures before anyone starts a run. box_run_logs (id, arm_name, optionally cursor = the next_cursor of the page before) reads a run's log; ask again with next_cursor to follow a run. Poll box_experiment until the arm's status is done, failed or cancelled. A failed arm has a reason (no_capacity, start_timeout, oom, run_timeout, max_cost, bad_output, supplier_error, request, balance) and run says what it cost.",
+    "Read managed evals: ground truth for the questions an app asks and the searches it runs. The writes (labels, goldens, runs, reviews, diagnoses, answer tests, values and boxes datasets, experiments, and the record of a model that ran outside LBB) are in lbb_evals_manage. A query run with `request` (lbb_query, also mode=question) records a trace: the question, the query that answered it, the type of that query (`query_type`: sparql, hybrid = search by meaning with conditions, search = search by meaning alone) and one item per result (hit or row); trace reads it back with the item ids. summary, traces, goldens, results, and settings read state; results with runner reads the runs that run_answers sent. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. Model checks: a judge model checks a sample of the model calls LBB makes for the graph (rerank, route, ask = the answer of a question, rewrite, fit, propose, label). checks_summary reads a month per job and model (checks, score, right, partly, wrong, reviews) and the judge's agreement with people; checks lists the month's checks, newest first, with the judge's verdict, score and reason and the ground truth (`truth`). diagnosis reads the stored result of a diagnose (call_id): outcome, summary, next_steps and evidence. Answer tests check a change before anyone applies it. answer_tests lists them (call_id: one call's); answer_test (id, atest_…) reads one; answer_tests_estimate shows the cost of one with the same arguments as answer_tests_create: show the user the figures before anyone starts it. Poll answer_test (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. Datasets of the kinds values and boxes: named sets of items with the outputs a correct run gives, which workflow tests and template evals share. Datasets of labelled items for training and testing models (images, pages, texts, preferences, with labels under a task profile that people label in the console) are made and read with lbb_datasets and lbb_datasets_manage, and deleted with lbb_datasets_delete; they are not made or changed here. The kind values holds per item an input text (name, text, iri), the property values a correct run writes (values) and those it must leave out (leave_out). datasets lists the graph's datasets, newest first, without their items (one page with next_cursor); datasets_get reads one (id) with its items (a boxes dataset keeps its items in the graph, so it answers one page: limit, 100 by default and at most 500, and cursor = the next_cursor of the page before); datasets_export returns it as a template's samples, records (records.json) and expected (expected.json). The kind boxes holds images with labelled boxes: per item a file (the SHA-256 of an image file of the graph), width, height, boxes and ignore regions ({label, box: [x0, y0, x1, y1]} in pixels), labels (the labels it is labelled for) and status (todo, done, skipped; score done items only). datasets_coco summarises a boxes dataset in the COCO object detection format (counts per label and status, a sample of images with their boxes, the COCO file when it fits) and gives the commands that write the whole dataset with its images to a folder for an experiment: run fetch.python (the Python SDK's download) or fetch.curl in the user's shell, not through this tool. datasets_image shows one image (id, item = its file_name) with its boxes: on a PNG the boxes are drawn as outlines in the colours that label_colors lists (ignore regions dashed grey); any other image is shown as it is. datasets_item reads one item (id, item = its name) with its boxes and who saved each; as_of_commit_seq reads it as the save at that graph commit left it, the history of an image. Experiments: two configurations of a workflow, A and B, on the items of a dataset, with the difference of B against A and its 95% interval. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. experiments_estimate shows the cost first (items, the cost of both arms, the limit, the budget left): show the user the figures before anyone starts one. experiment (id) reads one: read report.delta with ci_low and ci_high (outcome too_few under 10 items, else better, worse or same) and the item rows. experiments lists them (workflow, dataset, status, one page with next_cursor). Box experiments: models' uploaded predictions on a boxes dataset, scored on the server. A score spends no model budget and writes nothing to the graph. box_experiments lists them (dataset, one page with next_cursor). box_experiment (id, optionally baseline = the name of the arm the others are compared with, default the first) reads the report: per arm and label precision, recall and F1 with tp, fp and fn at matching.confidence, the error types (false positives: duplicate, localisation, class, background; misses: localisation, class, low_confidence, missed), the best threshold of a sweep, each arm's F1 minus the baseline's with a paired bootstrap 95% interval over the images (outcome better, worse or same; too_few under 10 images), and right_below_threshold, the verdicts right on predictions below the threshold. The best threshold was chosen on the scored items themselves, so say that its F1 is optimistic. The report follows the dataset's labels and counts only items with status done. detail=full adds the whole report with every sweep. A box experiment resolves an arm's labels with the dataset's current list: after a dataset label is renamed (lbb_evals_manage datasets_labels) a JSONL arm (label names) scores 0 on the new name until its predictions are uploaded again, and a coco_results arm (category ids, the label's place in the list) means other labels after a reorder or a removal. box_experiment_predictions (id, arm_name, item = the item's name or its file's SHA-256) lists an arm's predictions on one image with their place n, box, confidence and verdict. box_experiment_verdicts (id, optionally arm_name, item, verdict, one page with next_cursor) reads the verdicts people gave. Every answer has console, the console URL of the experiment (https://cloud.littlebigbrain.com/#/…/evals/experiments/<id>): show it to the user. State which model and which dataset the figures are of. GPU runs: an arm may run a model on a rented GPU instead of carrying uploaded predictions; the run uploads its own and the arm is scored like any arm. gpus lists the GPU types in Europe with the live price an hour and the stock of each region (high, medium, low, none). The price is in the currency of the account's balance, EUR with VAT or USD before tax: price.eur_per_hour keeps its name and is dollars on a USD account, and price.per_hour is the same number as {amount, currency}. Say the currency when you show a price. gpu_runs lists every GPU run of the environment, arm runs and training runs together, with no graph named: one page over many graphs (task, id, name, graph_id, status, reason, error = the last error line of a failed run's log, the model or recipe, experiment or evaluations, gpu, region, created, started, ended, gpu_seconds, max_eur, reserved_eur, charged_eur and progress in steps or images; the money is in the currency of the account's balance, and max_cost, reserved and charged are the same amounts as {amount, currency}). Filters: task, status, graph_id, since, until, limit (1 to 200), cursor = the next_cursor of the page before. The pages follow the graphs in the order of their ids and a graph's runs come newest first, so read every page (follow next_cursor while has_more; a page can be empty and still have more) and sort by created when you want the newest first. A graph in incomplete may have runs that the page does not show. status live answers at once with the run that goes now, if any, and is the call to poll. It needs a key of the whole environment. run_models lists the models the operator lets people run (id, name, the GPU memory it needs); with training on it also lists the operator's recipes (task train), the models this graph trained (source trained, status) and the models that ran outside LBB (source external, task external, status planned, running, done, failed or stopped). Each row has runnable: a trained model is runnable only when its status is done, so a model that is queued, running, failed or cancelled has runnable false and not_runnable_because, and is never passed as run.model; a model that ran outside LBB is never runnable (it has no weights LBB can run); a recipe is not run, it is passed as recipe to model_estimate and model_train. model_get (id = a model, mdl_…) reads one. A trained model comes with the live state of its training run: status, reason, runnable, the run (GPU, quote, limits, hold, charge, progress), cost (the price an hour, max_cost, reserved and charged as text with the currency), the recipe, the datasets it used, the figures and the files it made. A model that ran outside LBB (source external) comes with its record instead: status (planned, running, done, failed, stopped; stopped_reason no_heartbeat = nothing heard for 24 hours), runnable false, method, base, params, datasets, tags, group, hypothesis, decision with decision_note, control, parent, code, compute, reward, cost as the caller reported it (text with the currency), figures, outputs (final_metrics, files) and factor_digest, and no GPU run, price or limit. model_logs (id = a trained model: a model that ran outside LBB has no LBB log, optionally cursor = the next_cursor of the page before) reads the training run's log, oldest first: a page is up to 200 lines and every line of it is shown, so the last lines, which say why a run failed, are never cut; a page too large for the output keeps every warn and error line and says which info lines it left out (lines.omitted, and n is a line's position in the page). next_cursor continues after the last line of the page and is set on the last page too: ask again with it to follow a run, and stop when final is true and has_more is false. model_estimate (recipe, datasets = [{id, role, weight?}], gpu, region, optionally params) is the free quote of a training run: it writes nothing and reserves nothing, and answers show_the_user with the time the GPU is held (start-up is billed), the price an hour, max_cost (the most a run with the default limits charges, in the currency of the account's balance) and when the quote stops holding its price. Show the user these figures and get their explicit confirmation before anyone calls lbb_evals_manage model_train. box_run_estimate (dataset, run = {model, gpu, region}) gives the seconds, a quote that holds its price for 5 minutes and max_eur, the most a run with the default limits charges, with show_the_user in the same way: show the user these figures before anyone starts a run. box_run_logs (id, arm_name, optionally cursor = the next_cursor of the page before) reads a run's log; ask again with next_cursor to follow a run. Poll box_experiment until the arm's status is done, failed or cancelled. A failed arm has a reason (no_capacity, start_timeout, oom, run_timeout, max_cost, bad_output, supplier_error, request, balance) and run says what it cost.",
     EVALS_READ_ACTIONS,
     READ_ONLY,
   );
   registerEvals(
     "lbb_evals_manage",
-    "Write managed evals: ground truth for the questions an app asks and the searches it runs. The reads (summary, traces, goldens, results, checks, diagnoses, answer tests, datasets, experiments) are in lbb_evals. A query run with `request` (lbb_query, also mode=question) records a trace; label, judge and golden work on it. label has two forms. On a question's trace, valid alone judges the whole answer: valid=true makes the trace's query the golden query of the question; valid=false with sparql gives the right query, which becomes the golden query; valid=false alone marks the answer wrong; route with valid=true (or valid=false with sparql) names the route the question expects, and valid=true alone takes the trace's route. item + valid (or items) judges one result, a citation of the answer: the ground truth of the hits of a search by meaning, and a result marked wrong must not come back for any type. golden freezes a stored query or a search (every result it returns now is relevant). run checks every golden at the current commit: a question is asked again through the query rewriter, then the type of the query it wrote is compared with the expected type, its rows with the rows of the golden query at the same commit (`query_check`), and its results with the judged results, and the router's pick with the golden's route (route_check, which does not change the verdict); a search is done again; new results open a review trace. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. run_answers checks your own app's answers instead: ask each question golden's request with your own loop, then send answers=[{golden, sparql, route}] (route = the route of lbb_query mode=question with route mode, sparql absent for an unanswerable question, error for a failure); the server runs each query and checks it the same way, and the runs form the app's own series (runner; results with runner reads them). judge lets the platform's judge model (the hosted frontier model) label unlabeled results. accept (golden_id) accepts a golden; delete (golden_id) deletes one. Model checks: a judge model checks a sample of the model calls LBB makes for the graph. review_check records a person's review of one check (call_id): agree=true keeps the judge's verdict; agree=false with verdict (and an optional score, reference and note) corrects it. The review becomes the call's ground truth, so show the check to the user and review only what the user confirmed. diagnose finds why an answer of `ask` was weak (call_id) and what to do: at the commit the call read, the judge grades the entities the answer reached, the names the server linked and the hits of one search of the question over the graph. Read outcome first: missed (a relevant entity, best, the answer did not reach), broader_only (the closest match, used, is broader; next step accept_stand_in carries a drafted reference), answered_badly (the answer had relevant data and answered badly), not_in_graph. summary says it in a sentence and next_steps lists what to do (kind, text, iri): add_alias (alias holds the proposed label: the question's words for the entity), tune_search, add_instruction (note holds a drafted note for the Ask instructions, when no query searched by meaning), declare_embedding, accept_stand_in, add_data, keep_as_test, add_source. Show the user the summary and the next steps; act on one only when the user confirms. evidence holds every graded entity; notes holds linking_noise when a linked name is unrelated. It uses the judge and counts on the check budget. Answer tests check a change before anyone applies it: answer_tests_estimate (lbb_evals) shows the cost (call_id, and step = the index of a next step, or change = {kind: ask_rerank}, {kind: instructions, instructions: {id, version}} or {kind: alias, alias: {iri, label}}, or {kind: instructions, note} to test a note on a draft version, which the test makes and does not publish; guard questions answered right, 0 to 40, default 10; rewordings, default true; replays, default 2; max_cost_usd, default 15): show the user the figures, and start with answer_tests_create only what the user confirmed. A test runs as a workflow: arm A is Ask as it is, arm B is Ask with the change, both answer the question, its rewordings and the guard set, and the judge grades each answer. Poll answer_test (lbb_evals) (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. A step with no test yet fails with diagnosis_step_untestable. answer_tests_cancel stops one. A test changes nothing: the user applies the change with the write that sets it. Datasets: named sets of examples with the outputs a correct run gives, which workflow tests and template evals share. datasets_create makes a values dataset with name and items (at most 500), install (the settings it is graded with: each property's value type, units, context) and about, or from a workflow test's answers with source={kind: test, id}. datasets_items adds items to a dataset (id); an item with the name of one it holds replaces it. datasets_labels (id, labels, optionally rename = {old: new}) sets a boxes dataset's labels: labels is the full new ordered list. Each label has an id that does not change (install.label_ids), so a rename, a reorder or a new label is one graph commit that rewrites no box. Each new name in rename is in labels and no label has it yet; each old name is a label and is not in labels. A label in neither that boxes or items still use is refused with eval_dataset_label_in_use and its count, so show the user the count and ask before you remove the boxes. A change of the labels changes no score of a box experiment: an arm keeps what its file's labels meant when it was added. Delete a dataset with lbb_evals_delete, which asks the person first. A dataset ends with its graph. Experiments: two configurations of a workflow, A and B, on the items of a dataset. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. Each arm runs as a workflow test that writes nothing to the graph and spends model budget; each item is graded against the dataset's labels. experiments_estimate (lbb_evals) shows the cost first: show the user the figures, and start only what the user confirmed. experiments_create starts one (workflow, dataset, b, optionally max_items up to 200 and max_cost_usd up to 100, default 5); poll experiment (lbb_evals) until its status is done, failed or cancelled. experiments_cancel stops one, keeping what it compared. None of them changes the workflow or the graph. To use B, make the change with the experiment's id: lbb_model_choice_manage action=put_choice (or lbb_workflows_manage action=activate) with experiment, after the user confirmed; it fails with experiment_outdated when the workflow moved since. Box experiments: box_experiments_create makes one (dataset, arms: one to 20 of {name, predictions, format, model, params}, optionally name and matching {iou 0.3, centre_scale 1.5, confidence 0.5}). An arm's predictions is the SHA-256 of an uploaded file of the graph, in format coco_results (a JSON array of {image_id, category_id, bbox: [x, y, width, height], score}, with the ids of datasets_coco in lbb_evals: image_id is the place of the item among the dataset's items, from 1, and category_id the label's id, install.label_ids of the dataset) or jsonl (one {image, boxes: [{label, box: [x0, y0, x1, y1], conf}]} per line, image = the item's name). On an MCP server you run on your machine, predictions may be a local file path: it is uploaded first, and format follows its extension. box_experiments_add_arm adds one arm (id, arm). The scores are read with box_experiment (lbb_evals). box_experiments_verdict (id, arm_name, item, n, verdict = right or wrong, optionally fix) gives one verdict on a prediction, in one graph commit: right on a prediction that matches no label box also adds its box to the item's labels (label_change added), so the report counts it; fix = box moves the label box the prediction overlaps best to the prediction's coordinates, fix = label gives that box the prediction's label (moved, relabelled); a prediction below matching.confidence changes no label and takes no fix; wrong stores only the verdict. A later verdict on the same prediction replaces the earlier. Show the user the prediction and ask before you give a verdict: it changes the labels the scores follow. box_run_add (id, arm_name, run = {model, gpu, region, optionally max_eur up to 1000, default 10, and max_minutes up to 720, default 120}) adds an arm that runs a model on a rented GPU. IT SPENDS THE CUSTOMER'S PREPAID BALANCE: it holds back what the run can charge and bills the time the GPU is held, start-up included. Call box_run_estimate (lbb_evals) first, show the user the price, the seconds and max_eur, and start a run only after the user confirmed. Only a dataset created public may run (run_data_not_allowed), a hosted environment needs the Pro plan (run_plan_unavailable), a balance that is too low is refused (balance_insufficient) and an environment runs one at a time (run_in_progress). box_run_cancel (id, arm_name) stops a run and charges what it used.",
+    "Write managed evals: ground truth for the questions an app asks and the searches it runs. The reads (summary, traces, goldens, results, checks, diagnoses, answer tests, values and boxes datasets, experiments, models) are in lbb_evals. A query run with `request` (lbb_query, also mode=question) records a trace; label, judge and golden work on it. label has two forms. On a question's trace, valid alone judges the whole answer: valid=true makes the trace's query the golden query of the question; valid=false with sparql gives the right query, which becomes the golden query; valid=false alone marks the answer wrong; route with valid=true (or valid=false with sparql) names the route the question expects, and valid=true alone takes the trace's route. item + valid (or items) judges one result, a citation of the answer: the ground truth of the hits of a search by meaning, and a result marked wrong must not come back for any type. golden freezes a stored query or a search (every result it returns now is relevant). run checks every golden at the current commit: a question is asked again through the query rewriter, then the type of the query it wrote is compared with the expected type, its rows with the rows of the golden query at the same commit (`query_check`), and its results with the judged results, and the router's pick with the golden's route (route_check, which does not change the verdict); a search is done again; new results open a review trace. A run that skipped goldens is partial (`partial: true`, `ran` of `total` ran, `skipped_by` says why: model_budget, run_time, daily_eval_budget, no_rewriter, not_asked): its `regression` speaks only for the goldens that ran, so `regression: false` on a partial run is not a pass. Say how many ran and why the others did not, never that the suite passed. run_answers checks your own app's answers instead: ask each question golden's request with your own loop, then send answers=[{golden, sparql, route}] (route = the route of lbb_query mode=question with route mode, sparql absent for an unanswerable question, error for a failure); the server runs each query and checks it the same way, and the runs form the app's own series (runner; results with runner reads them). judge lets the platform's judge model (the hosted frontier model) label unlabeled results. accept (golden_id) accepts a golden; delete (golden_id) deletes one. Model checks: a judge model checks a sample of the model calls LBB makes for the graph. review_check records a person's review of one check (call_id): agree=true keeps the judge's verdict; agree=false with verdict (and an optional score, reference and note) corrects it. The review becomes the call's ground truth, so show the check to the user and review only what the user confirmed. diagnose finds why an answer of `ask` was weak (call_id) and what to do: at the commit the call read, the judge grades the entities the answer reached, the names the server linked and the hits of one search of the question over the graph. Read outcome first: missed (a relevant entity, best, the answer did not reach), broader_only (the closest match, used, is broader; next step accept_stand_in carries a drafted reference), answered_badly (the answer had relevant data and answered badly), not_in_graph. summary says it in a sentence and next_steps lists what to do (kind, text, iri): add_alias (alias holds the proposed label: the question's words for the entity), tune_search, add_instruction (note holds a drafted note for the Ask instructions, when no query searched by meaning), declare_embedding, accept_stand_in, add_data, keep_as_test, add_source. Show the user the summary and the next steps; act on one only when the user confirms. evidence holds every graded entity; notes holds linking_noise when a linked name is unrelated. It uses the judge and counts on the check budget. Answer tests check a change before anyone applies it: answer_tests_estimate (lbb_evals) shows the cost (call_id, and step = the index of a next step, or change = {kind: ask_rerank}, {kind: instructions, instructions: {id, version}} or {kind: alias, alias: {iri, label}}, or {kind: instructions, note} to test a note on a draft version, which the test makes and does not publish; guard questions answered right, 0 to 40, default 10; rewordings, default true; replays, default 2; max_cost_usd, default 15): show the user the figures, and start with answer_tests_create only what the user confirmed. A test runs as a workflow: arm A is Ask as it is, arm B is Ask with the change, both answer the question, its rewordings and the guard set, and the judge grades each answer. Poll answer_test (lbb_evals) (id, atest_…) until status is done, failed or cancelled, then give the user verdict (worked, no_change, worse, too_few), the failed and guard reports and the warnings. A step with no test yet fails with diagnosis_step_untestable. answer_tests_cancel stops one. A test changes nothing: the user applies the change with the write that sets it. Datasets of the kinds values and boxes: named sets of items with the outputs a correct run gives, which workflow tests and template evals share. Datasets of labelled items for training and testing models (images, pages, texts, preferences, with labels under a task profile that people label in the console) are made and read with lbb_datasets and lbb_datasets_manage, and deleted with lbb_datasets_delete; they are not made or changed here. datasets_create makes a values dataset with name and items (at most 500), install (the settings it is graded with: each property's value type, units, context) and about, or from a workflow test's answers with source={kind: test, id}. datasets_items adds items to a dataset (id); an item with the name of one it holds replaces it. datasets_labels (id, labels, optionally rename = {old: new}) sets a boxes dataset's labels: labels is the full new ordered list. Each label has an id that does not change (install.label_ids), so a rename, a reorder or a new label is one graph commit that rewrites no box. Each new name in rename is in labels and no label has it yet; each old name is a label and is not in labels. A label in neither that boxes or items still use is refused with eval_dataset_label_in_use and its count, so show the user the count and ask before you remove the boxes. A change of the labels changes no score of a box experiment: an arm keeps what its file's labels meant when it was added. Delete a values or boxes dataset with lbb_evals_delete, which asks the person first. A dataset ends with its graph. Experiments: two configurations of a workflow, A and B, on the items of a dataset. A is the workflow as it runs now; b changes one part: {model: {use: extract or decide, model: {provider, model, effort}}} (a model from lbb_model_choice action=choices options) or {revision: wrev_…} (a kept settings revision), not both. Each arm runs as a workflow test that writes nothing to the graph and spends model budget; each item is graded against the dataset's labels. experiments_estimate (lbb_evals) shows the cost first: show the user the figures, and start only what the user confirmed. experiments_create starts one (workflow, dataset, b, optionally max_items up to 200 and max_cost_usd up to 100, default 5); poll experiment (lbb_evals) until its status is done, failed or cancelled. experiments_cancel stops one, keeping what it compared. None of them changes the workflow or the graph. To use B, make the change with the experiment's id: lbb_model_choice_manage action=put_choice (or lbb_workflows_manage action=activate) with experiment, after the user confirmed; it fails with experiment_outdated when the workflow moved since. Box experiments: box_experiments_create makes one (dataset, arms: one to 20 of {name, predictions, format, model, params}, optionally name and matching {iou 0.3, centre_scale 1.5, confidence 0.5}). An arm's predictions is the SHA-256 of an uploaded file of the graph, in format coco_results (a JSON array of {image_id, category_id, bbox: [x, y, width, height], score}, with the ids of datasets_coco in lbb_evals: image_id is the place of the item among the dataset's items, from 1, and category_id the label's id, install.label_ids of the dataset) or jsonl (one {image, boxes: [{label, box: [x0, y0, x1, y1], conf}]} per line, image = the item's name). On an MCP server you run on your machine, predictions may be a local file path: it is uploaded first, and format follows its extension. box_experiments_add_arm adds one arm (id, arm). The scores are read with box_experiment (lbb_evals). box_experiments_verdict (id, arm_name, item, n, verdict = right or wrong, optionally fix) gives one verdict on a prediction, in one graph commit: right on a prediction that matches no label box also adds its box to the item's labels (label_change added), so the report counts it; fix = box moves the label box the prediction overlaps best to the prediction's coordinates, fix = label gives that box the prediction's label (moved, relabelled); a prediction below matching.confidence changes no label and takes no fix; wrong stores only the verdict. A later verdict on the same prediction replaces the earlier. Show the user the prediction and ask before you give a verdict: it changes the labels the scores follow. box_run_add (id, arm_name, run = {model, gpu, region, optionally max_eur up to 1000, default 10, and max_minutes up to 720, default 120}) adds an arm that runs a model on a rented GPU. IT SPENDS THE CUSTOMER'S PREPAID BALANCE: it holds back what the run can charge and bills the time the GPU is held, start-up included. Call box_run_estimate (lbb_evals) first, show the user the price, the seconds and max_eur, and start a run only after the user confirmed. Any boxes dataset may run, a hosted environment needs the Pro plan (run_plan_unavailable), a balance that is too low is refused (balance_insufficient) and an environment runs one at a time (run_in_progress). box_run_cancel (id, arm_name) stops a run and charges what it used. Training: model_train (name, recipe, datasets = [{id, role, weight?}] with at least one role train, gpu, region, optionally params, evaluate = [{dataset, experiment?}], max_eur up to 1000, default 10, max_minutes up to 720, default 120, and idempotency_key) trains a model with a recipe of run_models on boxes datasets, on a rented GPU. SPENDS PREPAID BALANCE: it holds back what the run can charge for all its pods and bills the time the GPU is held, start-up included. Call model_estimate (lbb_evals) first, show the user the price an hour, the duration and max_cost, and call model_train only after the user explicitly confirmed. A model is its training run: it starts at once and goes on in the background; poll model_get (lbb_evals) until status is done, failed or cancelled, and read model_logs to follow it. Only a model with status done is runnable (run.model of box_run_add); a failed or cancelled one made no weights. evaluate predicts on datasets that share no image with the training ones, in the same pod, and each becomes an arm of a box experiment. The same name again answers the model as it stands, and idempotency_key makes a retry hold nothing twice. A hosted environment needs the Pro plan, a balance that is too low is refused (balance_insufficient) and an environment runs one at a time. model_cancel (id = mdl_…) stops a training run: the pods are terminated, what they used is charged and the rest of the hold is released; a repeat changes nothing. model_continue (id = mdl_… of a model whose run failed or was cancelled, name = the new model's name, optionally gpu and region together, with max_eur and max_minutes) starts a new model from the last checkpoint of that run, on the same datasets, recipe, base and params (it takes no params, datasets or evaluate; start a new model with model_train to change them), and on the GPU, region and limits of that run unless you name others. SPENDS PREPAID BALANCE in the same way: read the model with model_get (lbb_evals), call model_estimate with the same recipe, datasets, gpu and region, show the user the price, the duration and max_cost, and call model_continue only after the user explicitly confirmed. box_run_add also takes params, the settings of the arm's run (at most 50), kept on the arm. Models that ran outside LBB (a training on any GPU, which logs its factors and curve here so it has a page, a lineage and a decision like a trained model): model_start, model_log, model_finish and model_note write only the model's record and its metric curve in this graph. They run nothing, hold no balance and spend no money, so they need no estimate. model_start (name, optionally status = running (default) or planned, group, tags, base = {name, revision?, family?, params?, sha256?}, architecture, method, parent = {model, relation?}, control, factor_declared, hypothesis, notes, datasets = [{id, role, weight?, release?, rows?}], reward = [{kind, ref, weight?, params?}], params, non_semantic, seed, code = {commit?, dirty?, command?, diff_digest?, digest?}, compute = {supplier?, gpu?, count?, region?}, idempotency_key) starts the model, or resumes it: it is idempotent by name, so the same name again answers the model as it stands, a planned model starts with status running, and a name that a trained model holds is model_source_conflict. A param does not change once it is logged: another value for a logged key is param_conflict (the same value changes nothing). It answers id, status, source, name and factor_digest (the blake3 of the data, base, method, reward, semantic params and seed), and next points at model_log. model_log (id, points = [{step, name, value, at?, context?}] up to 1,000 in a call, optionally params, non_semantic, tags, outputs, figures) adds metric points (a name is [a-z0-9_./-], at most 100 characters; a point is one per step, name and context, so one sent again is a duplicate and the later value wins) and the params, tags and outputs of the call, which go first. It answers kept, duplicates, points and names in all and last_step. A model holds at most 1,000 names, 1,000,000 points and 1,000 batches (metric_points_limit), so send larger batches, not one point at a time. model_finish (id, status = done, failed or stopped, optionally figures = {steps_done, steps_planned, epochs, images_seen, train_seconds}, cost = {amount, currency = eur or usd, source?} as you report it, outputs = [{kind, sha256, uri?}], params, non_semantic) ends the model and answers a summary of it. The same status again answers it as it stands; another status, and any later model_log, is model_finished. A model that sends nothing for 24 hours shows stopped (no_heartbeat). model_note (id, optionally hypothesis, decision = keep, drop or park, decision_note, tags, notes) records the intent and the decision and answers them as stored; a field you leave out is not changed, and it works on a model that ended. Set decision only when the user decided. Read the model with model_get (lbb_evals).",
     EVALS_WRITE_ACTIONS,
     { ...MUTATING, destructiveHint: true },
   );
