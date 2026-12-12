@@ -60,6 +60,9 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   lbb_evals: "Read evals",
   lbb_evals_manage: "Manage evals",
   lbb_evals_delete: "Delete eval dataset",
+  lbb_datasets: "Read datasets",
+  lbb_datasets_manage: "Manage datasets",
+  lbb_datasets_delete: "Delete dataset",
   lbb_reviews: "Read reviews",
   lbb_reviews_manage: "Manage reviews",
   lbb_sandboxes: "Read sandboxes",
@@ -846,7 +849,7 @@ export const boxRunSchema = z
       .max(1000)
       .optional()
       .describe(
-        "The most the run can charge, EUR with VAT, two decimals (default 10). The run holds what it can charge from the prepaid balance.",
+        "The most the run can charge, in the currency of the account's prepaid balance (EUR with VAT, or USD before tax), two decimals (default 10). The run holds what it can charge from the prepaid balance.",
       ),
     max_minutes: z
       .number()
@@ -855,6 +858,585 @@ export const boxRunSchema = z
       .max(720)
       .optional()
       .describe("The longest the GPU is held, in minutes (default 120)"),
+  })
+  .strict();
+
+/** Data that is not in LBB, described so that models can name it. It is found or made by its name and version. */
+export const describedDatasetSchema = z
+  .object({
+    name: z.string().min(1).max(200).describe("What the data is called"),
+    version: z
+      .string()
+      .min(1)
+      .max(100)
+      .describe(
+        "Its version (a date, a tag, a release name). Other content is another version.",
+      ),
+    url: z
+      .string()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe("Where the data can be found"),
+    rows: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe("How many rows it holds"),
+    digest: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("A digest of the data, as <algorithm>:<hex> (sha256:ab12…)"),
+    notes: z.string().max(2_000).optional().describe("A note on the data"),
+  })
+  .strict();
+
+/** A dataset of a training run, and what it is for. A model that ran outside LBB may name data outside LBB instead. */
+export const modelDatasetSchema = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "A dataset of kind boxes (ds_…). model_start: any dataset of the graph. Give id or described, not both.",
+      ),
+    described: describedDatasetSchema
+      .optional()
+      .describe(
+        "model_start only: data outside LBB, found or made by its name and version. LBB never trains on it. Give id or described, not both.",
+      ),
+    role: z
+      .enum(["train", "val"])
+      .describe(
+        "train: the run trains on its items. val: the recipe validates on them. At least one dataset is train.",
+      ),
+    weight: z
+      .number()
+      .gt(0)
+      .optional()
+      .describe(
+        "The dataset's share of the training mix, more than 0 (default 1). Only a train dataset has one; the shares are relative to each other.",
+      ),
+    release: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "model_start only: the frozen version of the dataset the run used (rel_…). Only with id.",
+      ),
+    rows: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe("model_start only: the rows of the dataset the run used."),
+  })
+  .strict()
+  .refine(
+    (dataset) =>
+      (dataset.id === undefined) !== (dataset.described === undefined),
+    {
+      message:
+        "A dataset names either id (a dataset in LBB) or described (data outside LBB): give one of them, not both and not neither",
+    },
+  )
+  .refine(
+    (dataset) => dataset.release === undefined || dataset.id !== undefined,
+    {
+      message:
+        "release goes only with id (a dataset in LBB), not with described",
+      path: ["release"],
+    },
+  );
+
+/** A dataset the model is evaluated on in the same pod, and where the result goes. */
+export const modelEvaluateSchema = z
+  .object({
+    dataset: z
+      .string()
+      .min(1)
+      .describe(
+        "A dataset of kind boxes that shares no image with the training datasets (train_eval_overlap)",
+      ),
+    experiment: z
+      .string()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        "A box experiment (exp_…) on that dataset that gets an arm of the model's predictions. Default: a new experiment.",
+      ),
+  })
+  .strict();
+
+/** The base of a model that ran outside LBB. */
+export const modelBaseSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(200)
+      .describe("The name of the base weights (Qwen/Qwen3-VL-8B-Instruct)"),
+    revision: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("A commit of the weights repository, or a version"),
+    family: z.string().min(1).max(100).optional().describe("qwen3-vl"),
+    params: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("The parameter count of the base"),
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional()
+      .describe("The SHA-256 of the base weights, when known"),
+  })
+  .strict();
+
+/** The model a model that ran outside LBB started from or resumed. */
+export const modelParentSchema = z
+  .object({
+    model: z
+      .string()
+      .min(1)
+      .describe("The parent's id (mdl_…) or its name, in this graph"),
+    relation: z
+      .enum(["finetuned_from", "continued_from"])
+      .optional()
+      .describe("Default finetuned_from"),
+  })
+  .strict();
+
+/** One reward function of a reinforcement-learning model. */
+export const modelRewardSchema = z
+  .object({
+    kind: z.enum(["scorer", "verifier", "judge", "code"]),
+    ref: z
+      .string()
+      .min(1)
+      .max(500)
+      .describe(
+        "What it refers to: id#version of a scorer, verifier:<digest>, judge:<provider/model>@<rubric digest> or code:<digest>",
+      ),
+    weight: z
+      .number()
+      .optional()
+      .describe("Its weight in the sum of the rewards (default 1)"),
+    params: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
+/** The code that made a model: LBB keeps these facts, not the code. */
+export const modelCodeSchema = z
+  .object({
+    commit: z.string().min(1).optional().describe("The commit"),
+    dirty: z
+      .boolean()
+      .optional()
+      .describe("The working tree had changes the commit does not hold"),
+    command: z.string().min(1).max(2_000).optional().describe("The command"),
+    diff_digest: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The digest of the diff of a dirty tree"),
+    digest: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The digest of the code tree, when there is no git"),
+  })
+  .strict();
+
+/** Where a model that ran outside LBB was trained. */
+export const modelComputeSchema = z
+  .object({
+    supplier: z.string().min(1).optional().describe("runpod, local, …"),
+    gpu: z.string().min(1).optional(),
+    count: z.number().int().positive().optional().describe("How many GPUs"),
+    region: z.string().min(1).optional(),
+  })
+  .strict();
+
+/** The figures of the training of a model that ran outside LBB; a figure not known is left out. */
+export const modelFiguresSchema = z
+  .object({
+    steps_done: z.number().int().nonnegative().optional(),
+    steps_planned: z.number().int().nonnegative().optional(),
+    epochs: z.number().nonnegative().optional(),
+    images_seen: z.number().int().nonnegative().optional(),
+    train_seconds: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
+/** What the training of a model that ran outside LBB cost, as the caller reports it. */
+export const modelCostSchema = z
+  .object({
+    amount: z
+      .number()
+      .nonnegative()
+      .describe("In whole units of the currency, not cents"),
+    currency: z.enum(["eur", "usd"]),
+    source: z
+      .enum(["reported", "unknown"])
+      .optional()
+      .describe("reported (default) or unknown"),
+  })
+  .strict();
+
+/** An output of a model that ran outside LBB: a file of the graph by SHA-256, or an object outside LBB with its uri. */
+export const modelOutputSchema = z
+  .object({
+    kind: z.enum([
+      "weights",
+      "adapter",
+      "config",
+      "metrics",
+      "log",
+      "samples",
+      "rewards",
+      "code",
+      "other",
+    ]),
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .describe("The SHA-256 of the file (64 lowercase hex characters)"),
+    uri: z
+      .string()
+      .min(1)
+      .max(500)
+      .optional()
+      .describe(
+        "Where an object outside LBB is (s3://…, https://…), when the file is not a file of the graph",
+      ),
+  })
+  .strict();
+
+/** The most metric points one model_log sends. */
+export const METRIC_POINTS_BATCH_MAX = 1_000;
+
+/** One metric point of a model that ran outside LBB. */
+export const metricPointSchema = z
+  .object({
+    step: z.number().int().nonnegative(),
+    name: z
+      .string()
+      .regex(/^[a-z0-9_./-]{1,100}$/)
+      .describe("[a-z0-9_./-], 1 to 100 characters (train/loss)"),
+    value: z.number(),
+    at: z
+      .number()
+      .int()
+      .optional()
+      .describe("When it was logged, in milliseconds since the Unix epoch"),
+    context: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe(
+        "What the point is about (split, release): at most 8 pairs. A point is one per step, name and context.",
+      ),
+  })
+  .strict();
+
+/** The most reported results one model_results sends. A model holds at most 500. */
+export const REPORTED_RESULTS_BATCH_MAX = 200;
+/** The most one models_import sends: described datasets, models and results. */
+export const IMPORT_DATASETS_MAX = 200;
+export const IMPORT_MODELS_MAX = 100;
+export const IMPORT_RESULTS_MAX = 2_000;
+
+/** A stated interval: [low, high] of two numbers, low not above high. */
+const intervalSchema = z
+  .array(z.number())
+  .length(2)
+  .refine(([low, high]) => low <= high, {
+    message: "An interval is [low, high], low not above high",
+  });
+
+/** The test a reported number was got on: it needs a name, a release, a dataset or a described dataset. */
+export const reportedTestSchema = z
+  .object({
+    name: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("What you call the test set (clean-set-160)"),
+    release: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("The frozen version (rel_…) of a dataset in LBB"),
+    dataset: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "A dataset of the graph (ds_…): one in LBB, or a described one",
+      ),
+    described: describedDatasetSchema
+      .optional()
+      .describe(
+        "A test set outside LBB, found or made by its name and version",
+      ),
+    reference: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe(
+        "The version of the reference the test is scored against (v2b). A number on another reference is another result.",
+      ),
+    examples: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe("How many examples the test has"),
+    gold: z
+      .record(z.string(), z.number().int().nonnegative())
+      .refine((gold) => Object.keys(gold).length <= 64, {
+        message: "gold holds at most 64 labels",
+      })
+      .optional()
+      .describe("How many gold items each label has (at most 64 labels)"),
+  })
+  .strict()
+  .refine(
+    (test) =>
+      test.name !== undefined ||
+      test.release !== undefined ||
+      test.dataset !== undefined ||
+      test.described !== undefined,
+    {
+      message:
+        "A test needs at least one of name, release, dataset or described",
+    },
+  );
+
+/** One number a caller states of a model on a test that ran outside LBB. LBB did not score it. */
+export const reportedResultSchema = z
+  .object({
+    test: reportedTestSchema.describe("The test the number was got on"),
+    scorer: z
+      .object({
+        name: z.string().min(1).max(200).describe("metrics.py"),
+        version: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe(
+            "Its version (metrics.py@a396bdeef). Another version is another result.",
+          ),
+      })
+      .strict()
+      .describe(
+        "What made the number, as you name it. It is not an LBB scorer.",
+      ),
+    label: z
+      .string()
+      .min(1)
+      .max(100)
+      .describe("What the number measures: a label of the test (dims), or all"),
+    value: z.number().describe("The number"),
+    ci: intervalSchema.optional().describe("Its stated interval, [low, high]"),
+    n_unit: z
+      .string()
+      .min(1)
+      .max(50)
+      .optional()
+      .describe("What examples counts (image, group)"),
+    vs: z
+      .object({
+        model: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe("Another model of the graph, by id (mdl_…) or by name"),
+        delta: z
+          .number()
+          .optional()
+          .describe("The difference you state: value minus its value"),
+        ci: intervalSchema
+          .optional()
+          .describe("The interval you state of the difference"),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "What the number is stated against. LBB does not compute the difference.",
+      ),
+    test_settings: z
+      .record(z.string(), z.string().max(200))
+      .refine(
+        (settings) =>
+          Object.keys(settings).length <= 20 &&
+          Object.keys(settings).every((key) => key.length <= 100),
+        {
+          message:
+            "test_settings holds at most 20 settings, a key of at most 100 characters",
+        },
+      )
+      .optional()
+      .describe(
+        "How the test was run when that changes the number (zoom: 2), as strings, at most 20. Another setting is another result.",
+      ),
+    source: z
+      .object({
+        file: z
+          .string()
+          .regex(/^(sha256:)?[0-9a-f]{64}$/)
+          .optional()
+          .describe(
+            "A file of the graph by its SHA-256 (64 lowercase hex characters)",
+          ),
+        location: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Where in it: a heading, a line, a page"),
+      })
+      .strict()
+      .optional()
+      .describe("Where the number is written down"),
+    notes: z
+      .string()
+      .max(2_000)
+      .optional()
+      .describe("A note, at most 2,000 characters"),
+  })
+  .strict();
+
+/** The factor families a model's author may declare as changed. */
+const FACTOR_FAMILIES = [
+  "data",
+  "base",
+  "method",
+  "params",
+  "seed",
+  "code",
+  "compute",
+] as const;
+
+/**
+ * A model of an import: what a model_start states, with the facts of a training that ended. A dataset is named by id,
+ * as in model_start.
+ */
+export const importModelSchema = z
+  .object({
+    name: z.string().min(1).describe("The model's name: one name is one model"),
+    status: z
+      .enum(["done", "failed", "stopped"])
+      .optional()
+      .describe("How the training ended: done (default), failed or stopped"),
+    group: z
+      .string()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("A series the model belongs to"),
+    tags: z
+      .array(z.string().min(1).max(50))
+      .max(20)
+      .optional()
+      .describe("Keywords of the model (at most 20)"),
+    base: modelBaseSchema.optional().describe("The weights it started from"),
+    architecture: z.string().min(1).max(200).optional(),
+    method: z.string().min(1).max(100).optional().describe("lower case"),
+    parent: modelParentSchema
+      .optional()
+      .describe(
+        "The model it started from or resumed: a model of the graph or of this import, by id or by name",
+      ),
+    control: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "The model it is meant to differ from: a model of the graph or of this import, by id or by name",
+      ),
+    factor_declared: z
+      .array(z.enum(FACTOR_FAMILIES))
+      .optional()
+      .describe("The factor families the author means to change"),
+    hypothesis: z.string().max(2_000).optional(),
+    notes: z.string().max(10_000).optional(),
+    datasets: z
+      .array(modelDatasetSchema)
+      .max(50)
+      .optional()
+      .describe(
+        "The datasets it used, each {id or described, role, weight?, release?, rows?} as in model_start",
+      ),
+    reward: z.array(modelRewardSchema).max(20).optional(),
+    params: z.record(z.string(), z.string()).optional(),
+    non_semantic: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("The keys of params that do not change what the model is"),
+    seed: z.number().int().optional(),
+    code: modelCodeSchema.optional(),
+    compute: modelComputeSchema.optional(),
+    figures: modelFiguresSchema.optional(),
+    cost: modelCostSchema
+      .optional()
+      .describe("What the training cost, as the source states it"),
+    outputs: z.array(modelOutputSchema).max(100).optional(),
+    outputs_deleted: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "The date its outputs were deleted (RFC 3339 or YYYY-MM-DD): a delete is a date, not silence",
+      ),
+    decision: z.enum(["keep", "drop", "park"]).optional(),
+    decision_note: z.string().max(2_000).optional(),
+    started: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("When the training started (RFC 3339 or YYYY-MM-DD)"),
+    ended: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("When it ended (RFC 3339 or YYYY-MM-DD)"),
+    unknown: z
+      .array(z.string().min(1))
+      .max(100)
+      .optional()
+      .describe(
+        "Fields of the record that the source does not state. Never guess one.",
+      ),
+    field_sources: z
+      .record(z.string(), z.string().max(500))
+      .optional()
+      .describe(
+        "Where each stated field came from, by field (base: ABLATIONS.md, run table)",
+      ),
+  })
+  .strict();
+
+/** A reported result of an import: the model it is about and the result. */
+export const importResultSchema = z
+  .object({
+    model: z
+      .string()
+      .min(1)
+      .describe("A model of the graph or of this import, by id or by name"),
+    result: reportedResultSchema,
   })
   .strict();
 

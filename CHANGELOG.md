@@ -4,6 +4,141 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- Numbers an agent states of a model, and a backfill of models: `lbb_evals_manage` has `model_results` and
+  `models_import` (`POST /v1/evals/models/results` and `/v1/evals/models/import`). They write facts that the caller
+  states and run nothing, so they hold no balance and need no estimate. `model_results` (`id`, `results` = 1 to 200 of
+  `[{test, scorer, label, value, ci?, n_unit?, vs?, test_settings?, source?, notes?}]`) records numbers a model got
+  on a test that ran outside LBB. A reported result is never one LBB scored: `model_get` shows it under
+  `reported_results` with `kind` `reported`. The same result again changes nothing and another number replaces it; it
+  answers `accepted`, `updated`, `unchanged` and `total` (a model holds at most 500). `models_import` (`dry_run`, which
+  is always stated, and `import_datasets` = at most 200 `{name, version, url?, rows?, digest?, notes?}`,
+  `import_models` = at most 100 models with the fields of `model_start`, `status`, `figures`, `cost`, `outputs`,
+  `decision`, `started`, `ended`, `unknown` and `field_sources`, and `import_results` = at most 2,000
+  `{model, result}`) checks everything first and writes nothing while any item is refused; `dry_run=true` never
+  writes. It answers the count of each action (`create`, `exists`, `conflict`), the fields that are unknown or in
+  conflict, and the issues (cut to the budget, with the count that is left). A dataset of `model_start` (and of an
+  imported model) names `id` or the new `described` (`{name, version, url?, rows?, digest?, notes?}`: data that is not
+  in LBB): exactly one of the two, and `model_estimate` and `model_train` refuse `described` because LBB never trains
+  on it. `model_get` lists `reported_results` with a limit of the `detail` level and `more` for the rest. The two
+  actions call `client.evals.reportModelResults` and `importModels`; on an older client they answer `client_too_old`
+  and send nothing.
+
+- Models that ran outside LBB: `lbb_evals_manage` has `model_start`, `model_log`, `model_finish` and `model_note`, so an
+  agent that trains on any GPU can log the run into the graph and give the model a page, a lineage and a decision
+  (`POST /v1/evals/models/external`, `/external/update`, `/external/finish`, `/models/metrics` and `/models/note`). They
+  write only the model's record and its metric curve: they run nothing, hold no balance and spend no money, so they need
+  no estimate. `model_start` (`name`, and optionally `status` = `running` (default) or `planned`, `group`, `tags`, `base`,
+  `architecture`, `method`, `parent`, `control`, `factor_declared`, `hypothesis`, `notes`, `datasets` =
+  `[{id, role, weight?, release?, rows?}]`, `reward`, `params`, `non_semantic`, `seed`, `code`, `compute`,
+  `idempotency_key`) is idempotent by name: the same name again answers the model as it stands, a `planned` model
+  starts with `running`, and a name that a trained model holds is `model_source_conflict`. It answers `id`, `status`,
+  `source`, `name` and `factor_digest`, and `next` points at `model_log`. `model_log` (`id`, `points` =
+  `[{step, name, value, at?, context?}]` up to 1,000 in a call, and optionally `params`, `non_semantic`, `tags`,
+  `outputs`, `figures`) sends the params, tags and outputs to the update route first, so a param that changed is refused
+  (`param_conflict`: a param does not change once it is logged) before a point is written, then the points to the
+  metrics route; it answers `kept`, `duplicates`, `points`, `names` and `last_step`. A model holds at most 1,000 names,
+  1,000,000 points and 1,000 batches (`metric_points_limit`). `model_finish` (`id`, `status` = `done`, `failed` or
+  `stopped`, and optionally `figures`, `cost` = `{amount, currency, source?}`, `outputs`, `params`, `non_semantic`) ends
+  the model and answers a summary; a model that ended takes no more points (`model_finished`). `model_note` (`id`,
+  `hypothesis`, `decision` = `keep`, `drop` or `park`, `decision_note`, `tags`, `notes`) answers the intent and the
+  decision as stored; the tool text says to set a decision only when the user decided. Each refusal keeps its code and
+  status and adds a sentence that says what to do. The inputs `group`, `tags`, `base`, `architecture`, `method`,
+  `parent`, `control`, `factor_declared`, `hypothesis`, `notes`, `reward`, `non_semantic`, `seed`, `code`, `compute`,
+  `points`, `figures`, `cost`, `outputs`, `decision` and `decision_note` are new, `status` also takes `planned` and
+  `stopped`, and a dataset of `datasets` may carry `release` and `rows` (`model_start` only: `model_estimate` and
+  `model_train` refuse them). The four actions call `client.evals.startExternalModel`, `updateExternalModel`,
+  `finishExternalModel`, `logModelMetrics` and `noteModel`, so they need the `@littlebigbrain/client` release that has
+  them; on an older client they answer `client_too_old` and send nothing.
+
+- `run_models` and `model_get` read a model that ran outside LBB (`source` `external`, task `external`, status
+  `planned`, `running`, `done`, `failed` or `stopped`): it is never `runnable` (`not_runnable_because` says that it ran
+  outside LBB and has no weights LBB can run). `model_get` shows its record in place of a GPU run: `method`, `base`,
+  `params`, `datasets`, `tags`, `group`, `hypothesis`, `decision` with `decision_note`, `control`, `parent`, `code`,
+  `compute`, `reward`, `factor_digest`, `figures`, `outputs`, `heartbeat` and `stopped_reason`, the `cost` the caller
+  reported as text with its currency, and a `note` for the next step by status. It has no recipe, no GPU price and no
+  limit. `experiments` refuses the statuses `planned` and `stopped`, which no experiment has.
+
+- Training from an agent: `lbb_evals` has the read `model_estimate` and `lbb_evals_manage` has `model_train`,
+  `model_cancel` and `model_continue`, so an agent can quote, start, follow, stop and continue a fine-tuned model
+  (`POST /v1/evals/models/estimate`, `/v1/evals/models`, `/cancel` and `/continue`). `model_estimate` (`recipe`,
+  `datasets`, `gpu`, `region`, `params?`) is the free quote: it writes and reserves nothing, and answers
+  `show_the_user` with the time the GPU is held, the price an hour, `max_cost` and when the quote stops holding its
+  price, all with the currency, and `confirm`, which tells the agent to show these figures and get the user's
+  explicit confirmation before `model_train`. `model_train` (`name`, `recipe`, `datasets`, `gpu`, `region`,
+  `params?`, `evaluate?`, `max_eur?`, `max_minutes?`, `idempotency_key?`) SPENDS PREPAID BALANCE: its tool text says
+  to call `model_estimate` first, show the price, the duration and `max_cost`, and start only after the user
+  confirmed. `model_cancel` (`id` = `mdl_…`) stops a run. `model_continue` (`id`, `name`, and `gpu` with `region`
+  and optionally `max_eur`, `max_minutes`) starts a new model from the last checkpoint of a failed or cancelled
+  one, with the same confirmation rule; it takes no `params`, `datasets` or `evaluate`, because the route keeps
+  those of the model it continues, and says so (`model_continue_fixed`) when it is given one. An estimate takes no
+  `evaluate` and no limits either: they are named in `ignored` and not sent, and its figures are those of the
+  default limits. The inputs `recipe`, `datasets`, `evaluate`, `gpu`, `region`, `params`, `max_eur`, `max_minutes`
+  and `idempotency_key` are new. `box_run_add` also takes `params`, the settings of the arm's run, which the route
+  keeps on the arm (not in `run`).
+
+- `run_models` and `model_get` say whether a model can run: every row has `runnable`. A trained model is runnable
+  only when its status is `done`; one that is queued, running, failed or cancelled has `runnable: false` and
+  `not_runnable_because`, so an agent does not pass a failed model as `run.model`. A recipe is `runnable: false` too:
+  it is the `recipe` of `model_estimate` and `model_train`. `model_get`, `model_train`, `model_cancel` and
+  `model_continue` answer the model with `runnable`, `cost` and a `note` for the next step.
+
+- The money of GPU runs is shown as text with its currency next to the numbers. `gpus` rows have `price_text`,
+  `gpu_runs` rows and the models have `cost` (`price_per_hour`, `max_cost`, `reserved`, `charged`, `gpu_time`), and
+  `box_run_estimate` and `model_estimate` have `show_the_user`. Each takes the `{amount, currency}` twin when the
+  server sends it and falls back to the `*_eur` field, which it then shows as an amount of the account's currency
+  that the server did not name. The `note` strings are short: the compact detail cuts a string at 300 characters.
+
+- `model_logs` and `box_run_logs` no longer lose log lines. The compact detail cut a page of up to 200 lines to its
+  first 5 while `next_cursor` pointed after the last line, so the lines that say why a run failed were gone and a
+  follower could not get them back. Every line of a page is shown (an `info` line is cut at 500 characters at the
+  compact detail, 1,000 at standard; a `warn` or `error` line is whole). A page over the output budget keeps every
+  `warn` and `error` line and the lines at its head and its tail, drops `info` lines from the middle, and names them
+  (`lines.omitted`; `n` is a line's position in the page). `next_cursor` is the server's, whole; it is set on the last
+  page too, and `final` says that the run has ended.
+
+- The money of a GPU run names its currency in the text of the tools and in the answers. `lbb_evals`
+  `gpus`, `gpu_runs`, `model_get`, `box_run_estimate` and the arms of a box experiment keep `eur_per_hour`,
+  `max_eur`, `reserved_eur` and `charged_eur`, which hold an amount of the currency of the account's
+  prepaid balance (`eur` with VAT, `usd` before tax: on a USD account they are dollars). Each answer also
+  has the same amount with its currency: `price.per_hour`, `quote.per_hour`, `max_cost`, `reserved`
+  and `charged`, each `{amount, currency}`. Say the currency when you show a price or a cost to the user.
+  `box_run_add` and `max_eur` of a run are in that currency too.
+
+- `lbb_evals` has the action `gpu_runs`: every GPU run of the environment, arms and training
+  runs, in one page over many graphs, with the filters `task`, `status`, `graph_id`, `since`
+  and `until`. `status` `live` answers at once with the run that goes now. Each row of an arm
+  or of a scored model has the `console` link of its experiment. The `status` input also takes
+  `starting`, `resuming`, `uploading` and `live`, which only `gpu_runs` uses: `experiments`
+  refuses them.
+
+- `lbb_evals` `box_run_estimate` and `lbb_evals_manage` `box_run_add` take any `boxes` dataset. The tool text
+  no longer says that a dataset must be created `public`, and no longer lists
+  `run_data_not_allowed` among the refusals.
+
+- Three tools for datasets of labelled items: `lbb_datasets` (read), `lbb_datasets_manage` (write)
+  and `lbb_datasets_delete`. A dataset of kind `examples` holds small sets of named slots (an image, a
+  page, a text, a pair of answers) with labels on them, under a task profile that people label
+  in the console. Every answer is one line of JSON, `{summary, data, counts, truncated, next,
+  console}`, with `console` a full URL. `compact` shows no gold geometry and no judgment id,
+  `standard` adds the selector types, `full` adds geometry, judgment ids and `derived_from`. The
+  fields `labels`, `policy`, `rights`, `dropped`, `excluded` and `test_only` are never cut.
+  `items_save` tags what an agent writes `via: mcp`, and takes the `properties` of the item
+  itself. The read actions are `guide`, `find`, `datasets`, `dataset`, `items`, `item`, `queue` and
+  `profile`; an item is named by the argument `item`. `lbb_datasets_delete` asks the person first, as the other delete tools do.
+- While the server's examples setting is off, every call that reads or writes a dataset of
+  labelled items answers 409 `examples_not_enabled`, with plain words: nothing was read or written,
+  and retrying does not help. A server of an older version has no routes for these datasets and answers 404
+  `not_found` with the same plain words. `datasets` still answers (the server's list leaves out
+  these datasets). `lbb_datasets_delete` asks nobody and deletes nothing.
+- The tools list only actions that have a server route. Actions that wait for a later server
+  version (dataset versions, rights checks, measurements, upload, import, proposals, verdicts) are
+  not in the tools; they come with their routes.
+- `lbb_evals` `datasets_image` draws the boxes of the item on a PNG image: an outline in a colour per
+  label (the answer's `label_colors`), ignore regions dashed grey. Another image type is shown as it is.
+- The `console` field of every box experiment answer is a full URL
+  (`https://cloud.littlebigbrain.com/#/…/evals/experiments/<id>`), with the environment and the graph
+  when the host knows them (`consoleEnvironment` option, `LBB_ENVIRONMENT`, or a hosted `LBB_BASE_URL`).
+
 - `lbb_evals` `datasets_image` finds any item of a `boxes` dataset. It looked only at the
   first page of the dataset's items, so an item after the first 100 answered that the
   dataset has no such item. It now reads the item by its name

@@ -99,16 +99,26 @@ const READS = [
   "box_experiment_predictions",
   "box_experiment_verdicts",
   "gpus",
+  "gpu_runs",
   "run_models",
+  "model_get",
+  "model_logs",
   "box_run_estimate",
   "box_run_logs",
 ];
 
-async function setup(reply: unknown, options?: Parameters<typeof connect>[1]) {
+/** The reply of the fake server: one for every call, or one for each path. */
+type Reply = unknown | ((path: string) => unknown);
+
+async function setup(reply: Reply, options?: Parameters<typeof connect>[1]) {
   const calls: Call[] = [];
   const client = await connect(async (input, init) => {
     calls.push({ input, init: init ?? {} });
-    return ok(reply);
+    return ok(
+      typeof reply === "function"
+        ? (reply as (path: string) => unknown)(new URL(input).pathname)
+        : reply,
+    );
   }, options);
   return { client, calls, last: () => sent(calls.at(-1)!) };
 }
@@ -140,7 +150,7 @@ test("lbb_evals lists, reads, creates and adds to box experiments, with the cons
     assert.notEqual(created.isError, true, JSON.stringify(created));
     assert.equal(
       (payload(created) as unknown as { console: string }).console,
-      `#/evals/experiments/${ID}`,
+      consolePath(ID, { graph: "g" }),
     );
     const call = last();
     assert.equal(call.method, "POST");
@@ -176,7 +186,7 @@ test("lbb_evals lists, reads, creates and adds to box experiments, with the cons
     assert.notEqual(added.isError, true, JSON.stringify(added));
     assert.equal(
       (payload(added) as unknown as { console: string }).console,
-      consolePath(ID),
+      consolePath(ID, { graph: "g" }),
     );
     assert.deepEqual(
       [last().method, last().path, last().query.id],
@@ -205,7 +215,7 @@ test("lbb_evals lists, reads, creates and adds to box experiments, with the cons
         report?: unknown;
       };
     };
-    assert.equal(body.console, consolePath(ID));
+    assert.equal(body.console, consolePath(ID, { graph: "g" }));
     assert.equal(body.data.baseline, "D4");
     // The leaderboard orders the arms by F1; figures are rounded.
     assert.deepEqual(body.data.leaderboard, [
@@ -270,7 +280,7 @@ test("lbb_evals lists box experiments, each with its console path", async () => 
         next_cursor: string;
       };
     };
-    assert.equal(page.data.data[0]?.console, `#/evals/experiments/${ID}`);
+    assert.equal(page.data.data[0]?.console, consolePath(ID, { graph: "g" }));
     assert.deepEqual(page.data.data[0]?.arms[0], {
       name: "D4",
       model: "rf-detr d4 s1",
@@ -315,7 +325,7 @@ test("lbb_evals gives verdicts to predictions and reads them back, with the cons
     assert.notEqual(written.isError, true, JSON.stringify(written));
     assert.equal(
       (payload(written).data as { console: string }).console,
-      `#/evals/experiments/${ID}`,
+      consolePath(ID, { graph: "g" }),
     );
     let call = last();
     assert.equal(call.method, "POST");
@@ -650,9 +660,28 @@ test("lbb_evals lists the GPUs and the models, estimates a run, adds it, reads i
       reserved_eur: 1.43,
     },
   };
-  const { client, calls, last } = await setup({
-    ...EXPERIMENT,
-    arms: [...EXPERIMENT.arms, runArm],
+  const { client, calls, last } = await setup((path: string) => {
+    // A list route answers a list, a model route a model, and an experiment route an experiment.
+    if (path === "/v1/compute/gpus" || path === "/v1/evals/models")
+      return { object: "list", data: [] };
+    if (path === "/v1/evals/models/get")
+      return {
+        id: "mdl_0123456789abcdef01234567",
+        object: "eval_model",
+        name: "d4c-s1",
+        source: "trained",
+        task: "detect",
+        status: "running",
+      };
+    if (path === "/v1/evals/models/logs")
+      return { object: "list", data: [], has_more: false, status: "running" };
+    if (path === "/v1/evals/experiments/boxes/estimate")
+      return {
+        seconds: 192,
+        quote: { eur_per_hour: 0.7134, locked_until: "2026-11-29T10:05:00Z" },
+        max_eur: 1.43,
+      };
+    return { ...EXPERIMENT, arms: [...EXPERIMENT.arms, runArm] };
   });
   try {
     const run = { model: "detector-a", gpu: "fake-gpu-24", region: "EU-RO-1" };
@@ -668,6 +697,32 @@ test("lbb_evals lists the GPUs and the models, estimates a run, adds it, reads i
       assert.equal(last().method, "GET");
       assert.equal(last().path, path);
     }
+    // A trained model is read by its id.
+    const model = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "model_get", id: "mdl_0123456789abcdef01234567" },
+    });
+    assert.notEqual(model.isError, true, JSON.stringify(model));
+    assert.equal(last().method, "GET");
+    assert.equal(last().path, "/v1/evals/models/get");
+    assert.equal(last().query.id, "mdl_0123456789abcdef01234567");
+    const noId = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "model_get" },
+    });
+    assert.equal(noId.isError, true);
+    const logs = await client.callTool({
+      name: "lbb_evals",
+      arguments: {
+        action: "model_logs",
+        id: "mdl_0123456789abcdef01234567",
+        cursor: "c1.0",
+      },
+    });
+    assert.notEqual(logs.isError, true, JSON.stringify(logs));
+    assert.equal(last().path, "/v1/evals/models/logs");
+    assert.equal(last().query.id, "mdl_0123456789abcdef01234567");
+    assert.equal(last().query.cursor, "c1.0");
     const estimated = await client.callTool({
       name: "lbb_evals",
       arguments: { action: "box_run_estimate", dataset: "ds_1", run },
@@ -698,7 +753,7 @@ test("lbb_evals lists the GPUs and the models, estimates a run, adds it, reads i
       console: string;
       data: { arms: { name: string; status?: string }[] };
     };
-    assert.equal(shown.console, consolePath(ID));
+    assert.equal(shown.console, consolePath(ID, { graph: "g" }));
     assert.equal(shown.data.arms[2]?.status, "starting");
     await client.callTool({
       name: "lbb_evals",
@@ -734,6 +789,271 @@ test("lbb_evals lists the GPUs and the models, estimates a run, adds it, reads i
     });
     assert.equal(refused.isError, true);
     assert.equal(calls.length, before);
+  } finally {
+    await client.close();
+  }
+});
+
+// A server newer than this package can write a status, a reason or a format into an
+// arm that the closed unions of the types do not name. The tools show the value as it
+// came and read no meaning into it.
+const NEWER_ARM = {
+  name: "rf-2",
+  format: "yolo_txt",
+  added: "2026-11-29T10:00:00.000000Z",
+  status: "paused",
+  reason: "preempted",
+  run: {
+    model: "detector-a",
+    gpu: "fake-gpu-24",
+    region: "EU-RO-1",
+    quote: {
+      eur_per_hour: 0.7134,
+      locked_until: "2026-11-29T10:05:00.000000Z",
+    },
+    max_eur: 10,
+    max_minutes: 120,
+    reserved_eur: 1.43,
+  },
+};
+const NEWER = { ...EXPERIMENT, arms: [...EXPERIMENT.arms, NEWER_ARM] };
+
+test("lbb_evals lists and reads a box experiment with an arm status, reason and format a newer server adds", async () => {
+  const { client } = await setup({
+    object: "list",
+    data: [EXPERIMENT, NEWER],
+    has_more: false,
+  });
+  try {
+    const listed = await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "box_experiments" },
+    });
+    assert.notEqual(listed.isError, true, JSON.stringify(listed));
+    const page = payload(listed) as unknown as {
+      data: { data: { id: string; arms: Record<string, unknown>[] }[] };
+    };
+    assert.equal(page.data.data.length, 2);
+    assert.deepEqual(page.data.data[1]?.arms[2], {
+      name: "rf-2",
+      format: "yolo_txt",
+      status: "paused",
+    });
+  } finally {
+    await client.close();
+  }
+  const read = await setup({ ...NEWER, report: REPORT });
+  try {
+    const result = await read.client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "box_experiment", id: ID },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const shown = payload(result) as unknown as {
+      data: { arms: Record<string, unknown>[] };
+    };
+    const arm = shown.data.arms[2];
+    assert.equal(arm?.status, "paused");
+    assert.equal(arm?.reason, "preempted");
+    assert.equal(arm?.format, "yolo_txt");
+    assert.equal(arm?.name, "rf-2");
+    // The arms of a known value are as before.
+    assert.equal(shown.data.arms[0]?.format, "jsonl");
+    assert.equal(shown.data.arms[0]?.status, undefined);
+  } finally {
+    await read.client.close();
+  }
+});
+
+test("a summary keeps an arm status, reason and format that this package does not name", () => {
+  const summary = boxExperimentSummary(NEWER as never, false);
+  const arms = summary.arms as {
+    name: string;
+    status?: string;
+    reason?: string;
+    format: string;
+  }[];
+  assert.deepEqual(
+    arms.map((arm) => [arm.name, arm.format, arm.status, arm.reason]),
+    [
+      ["D4", "jsonl", undefined, undefined],
+      ["D7", "coco_results", undefined, undefined],
+      ["rf-2", "yolo_txt", "paused", "preempted"],
+    ],
+  );
+});
+
+test("lbb_evals reads the log of an arm in a status a newer server adds, and a model with a reason it adds", async () => {
+  const log = await setup({
+    object: "list",
+    data: [
+      {
+        at: "2026-11-29T10:00:01.000000Z",
+        level: "info",
+        source: "lbb",
+        text: "the model is paused",
+      },
+    ],
+    has_more: false,
+    next_cursor: "c1.0",
+    status: "paused",
+  });
+  try {
+    const result = await log.client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "box_run_logs", id: ID, arm_name: "rf-2" },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const shown = payload(result) as unknown as {
+      console: string;
+      data: { status: string; data: { text: string }[] };
+    };
+    assert.equal(shown.data.status, "paused");
+    assert.equal(shown.data.data[0]?.text, "the model is paused");
+    assert.equal(shown.console, consolePath(ID, { graph: "g" }));
+  } finally {
+    await log.client.close();
+  }
+  const model = await setup({
+    id: "mdl_0123456789abcdef01234567",
+    object: "eval_model",
+    name: "d4c-s1",
+    source: "trained",
+    task: "detect",
+    status: "failed",
+    reason: "preempted",
+  });
+  try {
+    const result = await model.client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "model_get", id: "mdl_0123456789abcdef01234567" },
+    });
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const shown = payload(result) as unknown as {
+      data: { status: string; reason: string };
+    };
+    assert.equal(shown.data.reason, "preempted");
+    assert.equal(shown.data.status, "failed");
+  } finally {
+    await model.client.close();
+  }
+});
+
+test("a run that was added says that a status it does not name is not final", async () => {
+  const { client } = await setup(NEWER);
+  try {
+    const added = await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: {
+        action: "box_run_add",
+        id: ID,
+        arm_name: "rf-2",
+        run: { model: "detector-a", gpu: "fake-gpu-24", region: "EU-RO-1" },
+      },
+    });
+    assert.notEqual(added.isError, true, JSON.stringify(added));
+    const shown = payload(added) as unknown as {
+      data: { arms: { status?: string }[]; note: string };
+    };
+    assert.equal(shown.data.arms[2]?.status, "paused");
+    assert.match(shown.data.note, /not known to be final/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("lbb_evals gpu_runs lists the GPU runs of the environment with the filters and a console link", async () => {
+  const arm = {
+    task: "detect",
+    id: "run_0123456789abcdef01234567",
+    name: "rf-1",
+    graph_id: "plans",
+    status: "running",
+    model: "detector-a",
+    experiment: ID,
+    dataset: "ds_1",
+    gpu: "gpu-24",
+    region: "EU-RO-1",
+    created: "2026-12-10T10:00:00.000000Z",
+    max_eur: 5,
+    reserved_eur: 1.43,
+  };
+  const model = {
+    task: "train",
+    id: "mdl_0123456789abcdef01234567",
+    name: "d4c",
+    graph_id: "drawings",
+    status: "done",
+    recipe: "train-a",
+    evaluations: [{ dataset: "ds_eval", experiment: "exp_eval" }],
+    gpu: "gpu-24",
+    region: "EU-RO-1",
+    created: "2026-12-10T09:00:00.000000Z",
+    max_eur: 3,
+    reserved_eur: 3,
+    charged_eur: 0.12,
+  };
+  const { client, last } = await setup({
+    object: "list",
+    data: [arm, model],
+    has_more: true,
+    next_cursor: "drawings/1/mdl_x",
+    incomplete: [{ graph_id: "stuck", reason: "timeout" }],
+  });
+  try {
+    const page = await client.callTool({
+      name: "lbb_evals",
+      arguments: {
+        action: "gpu_runs",
+        task: "detect",
+        status: "live",
+        graph_id: "plans",
+        since: "2026-12-10T00:00:00Z",
+        until: "2026-12-11T00:00:00Z",
+        limit: 20,
+        cursor: "plans",
+      },
+    });
+    assert.notEqual(page.isError, true, JSON.stringify(page));
+    assert.equal(last().method, "GET");
+    assert.equal(last().path, "/v1/compute/runs");
+    assert.equal(last().query.task, "detect");
+    assert.equal(last().query.status, "live");
+    assert.equal(last().query.graph_id, "plans");
+    assert.equal(last().query.since, "2026-12-10T00:00:00Z");
+    assert.equal(last().query.until, "2026-12-11T00:00:00Z");
+    assert.equal(last().query.limit, "20");
+    assert.equal(last().query.cursor, "plans");
+    const shown = (
+      payload(page) as unknown as {
+        data: {
+          data: { console?: string; id: string }[];
+          next_cursor: string;
+          incomplete: { graph_id: string }[];
+          note: string;
+        };
+      }
+    ).data;
+    // An arm links its experiment; a trained model links its evaluation.
+    assert.equal(shown.data[0]?.console, consolePath(ID));
+    assert.equal(shown.data[1]?.console, consolePath("exp_eval"));
+    assert.equal(shown.next_cursor, "drawings/1/mdl_x");
+    assert.equal(shown.incomplete[0]?.graph_id, "stuck");
+    assert.match(shown.note, /sort by created/);
+    // No filter sends none.
+    await client.callTool({
+      name: "lbb_evals",
+      arguments: { action: "gpu_runs" },
+    });
+    assert.equal(last().path, "/v1/compute/runs");
+    assert.equal(last().query.task, undefined);
+    assert.equal(last().query.status, undefined);
+    // The write tool does not take a read action.
+    const wrong = await client.callTool({
+      name: "lbb_evals_manage",
+      arguments: { action: "gpu_runs" },
+    });
+    assert.equal(wrong.isError, true);
   } finally {
     await client.close();
   }
