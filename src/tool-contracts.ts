@@ -60,6 +60,9 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   lbb_evals: "Read evals",
   lbb_evals_manage: "Manage evals",
   lbb_evals_delete: "Delete eval dataset",
+  lbb_datasets: "Read datasets",
+  lbb_datasets_manage: "Manage datasets",
+  lbb_datasets_delete: "Delete dataset",
   lbb_reviews: "Read reviews",
   lbb_reviews_manage: "Manage reviews",
   lbb_sandboxes: "Read sandboxes",
@@ -846,7 +849,7 @@ export const boxRunSchema = z
       .max(1000)
       .optional()
       .describe(
-        "The most the run can charge, EUR with VAT, two decimals (default 10). The run holds what it can charge from the prepaid balance.",
+        "The most the run can charge, in the currency of the account's prepaid balance (EUR with VAT, or USD before tax), two decimals (default 10). The run holds what it can charge from the prepaid balance.",
       ),
     max_minutes: z
       .number()

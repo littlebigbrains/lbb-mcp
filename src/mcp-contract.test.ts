@@ -20,6 +20,9 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
     "lbb_commit",
     "lbb_configure",
+    "lbb_datasets",
+    "lbb_datasets_delete",
+    "lbb_datasets_manage",
     "lbb_embeddings",
     "lbb_embeddings_delete",
     "lbb_embeddings_manage",
@@ -308,7 +311,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "437462f0af42394e885a66f2e4f06680dc1581d13a45e3bc4b19a179e7649faa",
+    "445f71646819c9ce19ac11b9e8974682da2a98a0c27d8985082f05023c38c8d2",
   );
   await client.close();
 });
