@@ -20,6 +20,9 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
   assert.deepEqual(tools.map((tool) => tool.name).sort(), [
     "lbb_commit",
     "lbb_configure",
+    "lbb_datasets",
+    "lbb_datasets_delete",
+    "lbb_datasets_manage",
     "lbb_embeddings",
     "lbb_embeddings_delete",
     "lbb_embeddings_manage",
@@ -255,6 +258,179 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
   ]) {
     assert.ok(evalActions?.includes(action), action);
   }
+  // GPU runs: the reads and the free estimates are in lbb_evals; what starts, continues or stops a run is in lbb_evals_manage.
+  for (const action of [
+    "gpus",
+    "gpu_runs",
+    "run_models",
+    "model_get",
+    "model_logs",
+    "model_estimate",
+    "box_run_estimate",
+    "box_run_logs",
+  ])
+    assert.ok(evalReads.includes(action), action);
+  for (const action of [
+    "model_train",
+    "model_cancel",
+    "model_continue",
+    "box_run_add",
+    "box_run_cancel",
+  ])
+    assert.ok(evalWrites.includes(action), action);
+  // A model that ran outside LBB: the record is written in lbb_evals_manage and read with model_get and run_models.
+  for (const action of [
+    "model_start",
+    "model_log",
+    "model_finish",
+    "model_note",
+    "model_results",
+    "models_import",
+  ])
+    assert.ok(evalWrites.includes(action), action);
+  // The fields of a training run are the ones of the routes: a run is its GPU, region and limits, a dataset is {id, role, weight}.
+  type Field = {
+    type?: string;
+    enum?: string[];
+    required?: string[];
+    properties?: Record<string, Field>;
+    minimum?: number;
+    maximum?: number;
+    exclusiveMinimum?: number;
+    minItems?: number;
+    maxItems?: number;
+    additionalProperties?: { type?: string } | boolean;
+    items?: {
+      required?: string[];
+      additionalProperties?: boolean;
+      properties?: Record<string, Field>;
+    };
+  };
+  for (const name of ["lbb_evals", "lbb_evals_manage"]) {
+    const fields = byName[name].inputSchema.properties as Record<string, Field>;
+    for (const field of ["recipe", "gpu", "region", "idempotency_key"])
+      assert.equal(fields[field]?.type, "string", `${name} ${field}`);
+    assert.equal(fields.params?.type, "object", `${name} params`);
+    assert.deepEqual(fields.params?.additionalProperties, { type: "string" });
+    assert.equal(fields.max_eur?.type, "number", `${name} max_eur`);
+    assert.equal(fields.max_eur?.exclusiveMinimum, 0);
+    assert.equal(fields.max_eur?.maximum, 1000);
+    assert.equal(fields.max_minutes?.type, "integer", `${name} max_minutes`);
+    assert.equal(fields.max_minutes?.minimum, 1);
+    assert.equal(fields.max_minutes?.maximum, 720);
+    assert.equal(fields.datasets?.type, "array", `${name} datasets`);
+    assert.equal(fields.datasets?.minItems, 1);
+    // A dataset names one of id (in LBB) or described (outside LBB): neither is required by the schema, a refine says so.
+    assert.deepEqual(fields.datasets?.items?.required?.sort(), ["role"]);
+    assert.equal(fields.datasets?.items?.additionalProperties, false);
+    assert.deepEqual(fields.datasets?.items?.properties?.role?.enum, [
+      "train",
+      "val",
+    ]);
+    assert.equal(fields.datasets?.items?.properties?.weight?.type, "number");
+    assert.equal(fields.evaluate?.type, "array", `${name} evaluate`);
+    assert.deepEqual(fields.evaluate?.items?.required, ["dataset"]);
+    assert.equal(fields.evaluate?.items?.additionalProperties, false);
+    assert.deepEqual(
+      Object.keys(fields.evaluate?.items?.properties ?? {}).sort(),
+      ["dataset", "experiment"],
+    );
+  }
+  // The fields of a model that ran outside LBB are the ones of the routes, in both tools' schemas.
+  for (const name of ["lbb_evals", "lbb_evals_manage"]) {
+    const fields = byName[name].inputSchema.properties as Record<string, Field>;
+    for (const field of [
+      "group",
+      "base",
+      "architecture",
+      "method",
+      "parent",
+      "control",
+      "hypothesis",
+      "notes",
+      "code",
+      "compute",
+      "figures",
+      "cost",
+      "decision_note",
+    ])
+      assert.ok(fields[field], `${name} ${field}`);
+    assert.equal(fields.points?.type, "array", `${name} points`);
+    assert.equal(fields.points?.minItems, 1);
+    assert.equal(fields.points?.maxItems, 1_000);
+    assert.deepEqual(fields.points?.items?.required?.sort(), [
+      "name",
+      "step",
+      "value",
+    ]);
+    assert.equal(fields.points?.items?.additionalProperties, false);
+    assert.deepEqual(fields.decision?.enum, ["keep", "drop", "park"]);
+    assert.deepEqual(fields.cost?.required?.sort(), ["amount", "currency"]);
+    assert.deepEqual(fields.cost?.properties?.currency?.enum, ["eur", "usd"]);
+    assert.deepEqual(fields.outputs?.items?.required?.sort(), [
+      "kind",
+      "sha256",
+    ]);
+    assert.deepEqual(fields.base?.required, ["name"]);
+    assert.deepEqual(fields.parent?.required, ["model"]);
+    assert.deepEqual(fields.reward?.items?.required?.sort(), ["kind", "ref"]);
+    // A status of a model that ran outside LBB: planned at its start, stopped at its end.
+    assert.ok(fields.status?.enum?.includes("planned"), `${name} planned`);
+    assert.ok(fields.status?.enum?.includes("stopped"), `${name} stopped`);
+    // The datasets of model_start name a release and the rows used, besides the id, the role and the weight, or
+    // data outside LBB (described) in place of the id.
+    assert.deepEqual(
+      Object.keys(fields.datasets?.items?.properties ?? {}).sort(),
+      ["described", "id", "release", "role", "rows", "weight"],
+    );
+    assert.deepEqual(fields.datasets?.items?.required?.sort(), ["role"]);
+    assert.deepEqual(
+      fields.datasets?.items?.properties?.described?.required?.sort(),
+      ["name", "version"],
+    );
+    // Reported results and the import: the fields of the two routes, in both tools' schemas.
+    assert.equal(fields.results?.type, "array", `${name} results`);
+    assert.equal(fields.results?.minItems, 1);
+    assert.equal(fields.results?.maxItems, 200);
+    assert.deepEqual(fields.results?.items?.required?.sort(), [
+      "label",
+      "scorer",
+      "test",
+      "value",
+    ]);
+    assert.equal(fields.results?.items?.additionalProperties, false);
+    assert.equal(fields.dry_run?.type, "boolean", `${name} dry_run`);
+    assert.equal(fields.import_datasets?.maxItems, 200);
+    assert.deepEqual(fields.import_datasets?.items?.required?.sort(), [
+      "name",
+      "version",
+    ]);
+    assert.equal(fields.import_models?.maxItems, 100);
+    assert.deepEqual(fields.import_models?.items?.required, ["name"]);
+    assert.deepEqual(fields.import_models?.items?.properties?.status?.enum, [
+      "done",
+      "failed",
+      "stopped",
+    ]);
+    assert.equal(fields.import_results?.maxItems, 2_000);
+    assert.deepEqual(fields.import_results?.items?.required?.sort(), [
+      "model",
+      "result",
+    ]);
+  }
+  // Training spends the prepaid balance: the write tool says so, and asks for the estimate and the user's yes first.
+  assert.match(
+    byName.lbb_evals_manage.description ?? "",
+    /SPENDS PREPAID BALANCE/,
+  );
+  assert.match(
+    byName.lbb_evals_manage.description ?? "",
+    /Call model_estimate \(lbb_evals\) first/,
+  );
+  assert.match(
+    byName.lbb_evals.description ?? "",
+    /get their explicit confirmation before anyone calls lbb_evals_manage model_train/,
+  );
   // An experiment spends model budget: the agent shows the estimate first.
   assert.match(byName.lbb_evals.description ?? "", /experiments_estimate/);
   assert.match(
@@ -308,7 +484,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "437462f0af42394e885a66f2e4f06680dc1581d13a45e3bc4b19a179e7649faa",
+    "81cf457422c499241160e4856b5bfd9455dc802fb9816811df9a9b508c6d6c1c",
   );
   await client.close();
 });
