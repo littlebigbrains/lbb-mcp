@@ -1,0 +1,1475 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import {
+  BOXES,
+  PLANS,
+  PLAN_PROFILE,
+  SHELF,
+  examplesDouble,
+  type ExamplesDouble,
+} from "./examples-double.js";
+import {
+  NEVER_CUT_FIELDS,
+  capAnswer,
+  consoleUrl,
+  environmentOfEndpoint,
+} from "./examples-answer.js";
+import { itemData } from "./examples-views.js";
+import { connect } from "./test-support.js";
+
+type Reply = {
+  summary: string;
+  data: any;
+  counts?: Record<string, number>;
+  truncated?: boolean;
+  next?: Record<string, any>;
+  console?: string;
+  error?: {
+    type: string;
+    code: string;
+    message: string;
+    param: string | null;
+    request_id: string | null;
+    doc_url: string | null;
+    status: number | null;
+    details?: any;
+  };
+};
+
+async function setup() {
+  const double = examplesDouble();
+  const client = await connect(double.fetch);
+  return { double, client };
+}
+
+/** One tool call: the text the client reads, and the parsed answer. */
+async function call(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  const result = await client.callTool({ name, arguments: args });
+  const text = (result.content as { type: string; text: string }[])[0]!.text;
+  const reply = JSON.parse(text) as Reply;
+  return { result, text, reply, isError: result.isError === true };
+}
+
+const read = (client: Client, args: Record<string, unknown>) =>
+  call(client, "lbb_datasets", args);
+const manage = (client: Client, args: Record<string, unknown>) =>
+  call(client, "lbb_datasets_manage", args);
+
+const writes = (double: ExamplesDouble) =>
+  double.seen.filter((seen) => seen.method !== "GET");
+
+test("the three tools are registered with titles, annotations and flat actions", async () => {
+  const { client } = await setup();
+  try {
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+    for (const name of [
+      "lbb_datasets",
+      "lbb_datasets_manage",
+      "lbb_datasets_delete",
+    ]) {
+      const tool = byName[name];
+      assert.ok(tool, name);
+      assert.ok(tool.title && tool.title.length <= 40, name);
+      assert.ok(name.length <= 64);
+    }
+    assert.equal(byName.lbb_datasets!.annotations?.readOnlyHint, true);
+    assert.equal(
+      byName.lbb_datasets_manage!.annotations?.destructiveHint,
+      true,
+    );
+    assert.equal(
+      byName.lbb_datasets_delete!.annotations?.destructiveHint,
+      true,
+    );
+    const schema = (name: string) =>
+      byName[name]!.inputSchema as {
+        properties: Record<string, { enum?: string[] }>;
+      };
+    assert.deepEqual(schema("lbb_datasets").properties.action?.enum, [
+      "guide",
+      "find",
+      "datasets",
+      "dataset",
+      "items",
+      "item",
+      "queue",
+      "profile",
+    ]);
+    assert.deepEqual(schema("lbb_datasets_manage").properties.action?.enum, [
+      "datasets_create",
+      "profile_update",
+      "items_save",
+      "review_request",
+      "adjudicate",
+    ]);
+    // Only actions with a server route are in the tools: no stub answers not_available.
+    for (const stub of [
+      "release",
+      "render",
+      "rights_action",
+      "processor",
+      "purpose",
+      "measurement",
+    ])
+      assert.ok(!(stub in schema("lbb_datasets").properties), stub);
+    for (const stub of [
+      "source",
+      "mapping",
+      "dry_run",
+      "bytes",
+      "sha256",
+      "batch",
+      "split_rule",
+      "grant",
+      "prohibit",
+      "evidence",
+      "experiment",
+      "arm",
+      "prediction",
+      "value",
+      "fix",
+    ])
+      assert.ok(!(stub in schema("lbb_datasets_manage").properties), stub);
+    assert.deepEqual(schema("lbb_datasets_delete").properties.target?.enum, [
+      "dataset",
+    ]);
+    for (const name of [
+      "lbb_datasets",
+      "lbb_datasets_manage",
+      "lbb_datasets_delete",
+    ])
+      assert.doesNotMatch(
+        byName[name]!.description ?? "",
+        /not.available|not_available|come later|later server version/i,
+        name,
+      );
+    // The evals tools send the labelled-item datasets to the dataset tools, and nowhere else.
+    for (const name of ["lbb_evals", "lbb_evals_manage"]) {
+      const text = byName[name]!.description ?? "";
+      assert.match(text, /lbb_datasets and lbb_datasets_manage/, name);
+      assert.doesNotMatch(text, /lbb_examples/, name);
+    }
+    // `action`, `graph` and `detail` each name one argument of the tool, nothing else.
+    for (const name of Object.keys(byName).filter((n) =>
+      n.startsWith("lbb_datasets"),
+    )) {
+      const keys = Object.keys(schema(name).properties);
+      assert.equal(
+        keys.filter((key) => /^(action|graph|detail)$/.test(key)).length,
+        keys.includes("action") ? 3 : 2,
+        name,
+      );
+    }
+    // The actions of a later server version are not in the tool yet.
+    for (const later of [
+      "train_estimate",
+      "propose_estimate",
+      "lineage",
+      "export",
+      "models",
+    ])
+      assert.ok(
+        !schema("lbb_datasets").properties.action?.enum?.includes(later),
+        later,
+      );
+  } finally {
+    await client.close();
+  }
+});
+
+test("compact answers are one line of JSON under 2,000 characters", async () => {
+  const { client } = await setup();
+  try {
+    const calls: [string, Record<string, unknown>][] = [
+      ["guide", {}],
+      ["find", { media: "application/pdf" }],
+      ["datasets", {}],
+      ["dataset", { id: PLANS }],
+      ["dataset", { id: SHELF }],
+      ["items", { id: PLANS }],
+      ["items", { id: PLANS, queue: "disagree" }],
+      ["item", { id: PLANS, item: "plan-03-p0" }],
+      ["item", { id: PLANS, item: "plan-03-p0", history: true }],
+      ["queue", { id: PLANS, queue: "disagree" }],
+      ["profile", { id: PLANS }],
+    ];
+    for (const [action, args] of calls) {
+      const { text, reply, isError, result } = await read(client, {
+        action,
+        ...args,
+      });
+      assert.equal(isError, false, `${action}: ${text}`);
+      assert.ok(!text.includes("\n"), `${action} is one line`);
+      assert.ok(text.length < 2_000, `${action} has ${text.length} characters`);
+      assert.deepEqual(result.structuredContent, reply, action);
+      assert.ok(reply.summary.length > 0 && reply.summary.length < 400, action);
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test("every answer about an object has a console URL; guide and find have none (M16)", async () => {
+  const { client } = await setup();
+  try {
+    for (const action of ["guide", "find"]) {
+      const { reply } = await read(client, { action });
+      assert.equal(reply.console, undefined, action);
+    }
+    const links: Record<string, string | undefined> = {};
+    for (const [key, args] of Object.entries({
+      datasets: { action: "datasets" },
+      dataset: { action: "dataset", id: PLANS },
+      items: { action: "items", id: PLANS, queue: "todo" },
+      item: { action: "item", id: PLANS, item: "plan-03-p0" },
+      queue: { action: "queue", id: PLANS, queue: "disagree" },
+      profile: { action: "profile", id: PLANS },
+    })) {
+      links[key] = (await read(client, args)).reply.console;
+    }
+    for (const [key, link] of Object.entries(links))
+      assert.match(
+        link ?? "",
+        /^https:\/\/cloud\.littlebigbrain\.com\/#\/g\/g\/evals\//,
+        key,
+      );
+    assert.equal(
+      links.dataset,
+      `https://cloud.littlebigbrain.com/#/g/g/evals/datasets/${PLANS}`,
+    );
+    assert.equal(
+      links.item,
+      `https://cloud.littlebigbrain.com/#/g/g/evals/datasets/${PLANS}/label?item=plan-03-p0`,
+    );
+    assert.equal(
+      links.queue,
+      `https://cloud.littlebigbrain.com/#/g/g/evals/datasets/${PLANS}/label?queue=disagree`,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("a console link names the environment when the host knows it", async () => {
+  const double = examplesDouble();
+  const client = await connect(double.fetch, { consoleEnvironment: "staging" });
+  try {
+    const { reply } = await read(client, { action: "dataset", id: PLANS });
+    assert.equal(
+      reply.console,
+      `https://cloud.littlebigbrain.com/#/e/staging/g/g/evals/datasets/${PLANS}`,
+    );
+    assert.equal(
+      consoleUrl(
+        { environment: "a-b", graph: "main" },
+        "/evals/datasets/ds_1/label",
+        {
+          queue: "todo",
+          item: "plan 3",
+        },
+      ),
+      "https://cloud.littlebigbrain.com/#/e/a-b/g/main/evals/datasets/ds_1/label?queue=todo&item=plan%203",
+    );
+    assert.equal(
+      environmentOfEndpoint("https://ab12cd--staging.db.eu.littlebigbrain.com"),
+      "staging",
+    );
+    assert.equal(environmentOfEndpoint("http://localhost:8080"), undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("detail levels show what M14 says: selector types at standard, geometry and judgment ids at full", async () => {
+  const { client } = await setup();
+  try {
+    const args = { action: "item", id: PLANS, item: "plan-03-p0" };
+    const compact = await read(client, args);
+    const standard = await read(client, { ...args, detail: "standard" });
+    const full = await read(client, { ...args, detail: "full" });
+    for (const reply of [compact, standard, full])
+      assert.equal(reply.isError, false, reply.text);
+    // compact: counts, no geometry, no judgment id
+    assert.equal(compact.reply.data.annotations.total, 3);
+    assert.deepEqual(compact.reply.data.annotations.by_name, {
+      scale: 1,
+      Flow: 1,
+      Valve: 1,
+    });
+    assert.ok(!compact.text.includes("812.4"), "no geometry");
+    assert.ok(!compact.text.includes("polyline"), "no selector type");
+    assert.ok(!compact.text.includes("j42-f1"), "no judgment id");
+    // a blind dataset: the caller's own two judgments only
+    assert.deepEqual(compact.reply.data.judgments, { total: 2, raters: 1 });
+    // standard: selector types, still no geometry and no judgment id
+    assert.ok(standard.text.includes('"selector":"polyline"'));
+    assert.ok(standard.text.includes('"selector":"point"'));
+    assert.ok(!standard.text.includes("812.4"));
+    assert.ok(!standard.text.includes("j42-f1"));
+    assert.ok(!standard.text.includes("j42-r2"));
+    // full: geometry, judgment ids, derived_from
+    assert.ok(full.text.includes("812.4"));
+    assert.ok(full.text.includes("j42-f1"));
+    assert.ok(full.text.includes('"derived_from":["j42-f1","j57-f1"]'));
+    assert.deepEqual(full.reply.data.annotations[1].selector, {
+      t: "polyline",
+      v: [
+        [812.4, 1020],
+        [812.4, 2210.5],
+      ],
+    });
+    // the slot: a File as a name and a size
+    assert.deepEqual(
+      {
+        file: compact.reply.data.slots[0].file,
+        bytes: compact.reply.data.slots[0].bytes,
+      },
+      { file: "plan-03.png", bytes: 1_200_000 },
+    );
+    assert.match(compact.reply.data.rev, /^rv_[0-9a-f]{24}$/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("the labels of a dataset are never cut: 64 labels at compact", async () => {
+  const { client, double } = await setup();
+  try {
+    const labels = Array.from({ length: 64 }, (_, index) => ({
+      name: `Label ${index + 1}`,
+      selectors: ["box"],
+      slot: "photo",
+    }));
+    const made = await manage(client, {
+      action: "datasets_create",
+      name: "Many labels",
+      profile: { ...PLAN_PROFILE, labels },
+    });
+    assert.equal(made.isError, false, made.text);
+    assert.equal(made.reply.data.labels.length, 64);
+    assert.deepEqual(made.reply.data.labels[63], {
+      name: "Label 64",
+      code: 64,
+    });
+    const dataset = await read(client, {
+      action: "dataset",
+      id: made.reply.data.id,
+    });
+    assert.equal(dataset.reply.data.labels.length, 64);
+    assert.equal(dataset.reply.data.labels[0].code, 1);
+    // a list of 64 labels is the one field that may pass the budget of about 2,000 characters
+    assert.ok(dataset.text.length < 4_000, String(dataset.text.length));
+    const standard = await read(client, {
+      action: "profile",
+      id: made.reply.data.id,
+      detail: "standard",
+    });
+    assert.equal(standard.reply.data.labels.length, 64);
+    assert.deepEqual(standard.reply.data.labels[0].selectors, ["box"]);
+    void double;
+  } finally {
+    await client.close();
+  }
+});
+
+test("the cap cuts long strings first and never the fields M2 names", () => {
+  const long = "x".repeat(30_000);
+  const answer = {
+    summary: "s",
+    data: {
+      note: long,
+      other: [long, long],
+      labels: [{ name: long }],
+      policy: { reasons: [long] },
+      rights: long,
+      dropped: { reasons: long },
+      excluded: [long],
+      test_only: [long],
+    },
+  };
+  const capped = capAnswer(answer, { limit: 500_000 });
+  assert.equal(
+    JSON.stringify(capped),
+    JSON.stringify(answer),
+    "under the cap nothing changes",
+  );
+  const cut = capAnswer(
+    {
+      ...answer,
+      data: { ...answer.data, note: long.repeat(3), other: [long.repeat(3)] },
+    },
+    { limit: 80_000 },
+  );
+  assert.equal(cut.truncated, true);
+  assert.equal(cut.next?.detail, "full");
+  assert.match(String((cut.data.note as string).slice(-20)), /cut/);
+  for (const field of NEVER_CUT_FIELDS)
+    assert.ok(
+      !JSON.stringify(cut.data[field]).includes("[cut"),
+      `${field} is not cut`,
+    );
+  // the six never-cut fields of 30,000 characters pass the cap together: the largest give way
+  // to the command that reads them, and the ones kept are whole
+  assert.ok(JSON.stringify(cut).length <= 80_000);
+  const omitted = NEVER_CUT_FIELDS.filter((field) =>
+    JSON.stringify(cut.data[field]).includes("omitted"),
+  );
+  assert.ok(omitted.length >= 1 && omitted.length < NEVER_CUT_FIELDS.length);
+  // a never-cut field alone over the cap gives a fetch command instead
+  const huge = capAnswer(
+    { summary: "s", data: { labels: [{ name: long.repeat(10) }], keep: "ok" } },
+    {
+      limit: 80_000,
+      fetch: { labels: "GET /v1/evals/datasets/report?id=ds_1" },
+    },
+  );
+  assert.deepEqual(
+    (huge.data.labels as { fetch: string }).fetch,
+    "GET /v1/evals/datasets/report?id=ds_1",
+  );
+  assert.equal(huge.truncated, true);
+  assert.equal(huge.data.keep, "ok");
+});
+
+test("next holds the exact arguments of the next call, and a page follows a page (M18)", async () => {
+  const { client } = await setup();
+  try {
+    const first = await read(client, {
+      action: "items",
+      id: PLANS,
+      limit: 1,
+    });
+    assert.equal(first.reply.data.items.length, 1);
+    assert.equal(first.reply.data.has_more, true);
+    assert.deepEqual(first.reply.next, {
+      action: "items",
+      id: PLANS,
+      cursor: first.reply.data.next_cursor,
+      limit: 1,
+    });
+    const keys = [first.reply.data.items[0].key];
+    let next: Record<string, unknown> | undefined = first.reply.next;
+    while (next?.cursor) {
+      const page = await read(client, next);
+      keys.push(page.reply.data.items[0].key);
+      next = page.reply.next?.cursor ? page.reply.next : undefined;
+    }
+    assert.deepEqual(keys, ["plan-01-p0", "plan-03-p0", "plan-02-p0"]);
+    // the last page points at the next step: reading the first item
+    const last = await read(client, {
+      action: "items",
+      id: PLANS,
+      queue: "disagree",
+    });
+    assert.deepEqual(last.reply.next, {
+      action: "item",
+      id: PLANS,
+      item: "plan-03-p0",
+    });
+    // the graph argument is kept in a next call
+    const graphed = await read(client, {
+      action: "items",
+      id: PLANS,
+      limit: 1,
+      graph: "other",
+    });
+    assert.equal(graphed.reply.next?.graph, "other");
+  } finally {
+    await client.close();
+  }
+});
+
+test("items filters by queue, resolved, status, label and split, and says where a split is read from", async () => {
+  const { client, double } = await setup();
+  try {
+    const disagree = await read(client, {
+      action: "items",
+      id: PLANS,
+      queue: "disagree",
+    });
+    assert.deepEqual(
+      disagree.reply.data.items.map(
+        (row: { key: string; resolved: boolean }) => [row.key, row.resolved],
+      ),
+      [["plan-03-p0", false]],
+    );
+    const resolved = await read(client, {
+      action: "items",
+      id: PLANS,
+      queue: "disagree",
+      resolved: true,
+    });
+    assert.deepEqual(resolved.reply.data.items, []);
+    const uncertain = await read(client, {
+      action: "items",
+      id: PLANS,
+      queue: "uncertain",
+    });
+    assert.deepEqual(
+      uncertain.reply.data.items.map((row: { key: string }) => row.key),
+      ["plan-02-p0"],
+    );
+    const done = await read(client, {
+      action: "items",
+      id: PLANS,
+      status: "done",
+      label: "Valve",
+    });
+    assert.deepEqual(
+      done.reply.data.items.map((row: { key: string }) => row.key),
+      ["plan-03-p0"],
+    );
+    const split = await read(client, {
+      action: "items",
+      id: PLANS,
+      split: "unassigned",
+    });
+    assert.equal(split.reply.data.split_from, "live");
+    assert.match(split.reply.summary, /split is the one set on the live item/);
+    const last = double.seen.at(-1)!;
+    assert.equal(last.query.split, "unassigned");
+  } finally {
+    await client.close();
+  }
+});
+
+test("a dataset is read by its name as well as its id", async () => {
+  const { client } = await setup();
+  try {
+    const byName = await read(client, {
+      action: "dataset",
+      id: "Shelf photos",
+    });
+    assert.equal(byName.isError, false, byName.text);
+    assert.equal(byName.reply.data.id, SHELF);
+    const missing = await read(client, { action: "dataset", id: "No such" });
+    assert.equal(missing.reply.error?.code, "invalid_request");
+    assert.equal(missing.reply.error?.param, "id");
+    const boxes = await read(client, { action: "dataset", id: BOXES });
+    assert.equal(boxes.reply.error?.code, "invalid_request");
+    assert.match(
+      boxes.reply.error?.message ?? "",
+      /kind "boxes", not a dataset of labelled items/,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("the dataset answer holds the whole label list, the raters, the queues and the agreement", async () => {
+  const { client } = await setup();
+  try {
+    const { reply } = await read(client, { action: "dataset", id: PLANS });
+    assert.deepEqual(reply.data.labels, [
+      { name: "Flow", code: 1 },
+      { name: "Return", code: 2 },
+      { name: "Valve", code: 3 },
+    ]);
+    assert.deepEqual(reply.data.raters, {
+      count: 2,
+      blind: true,
+      adjudication: "majority",
+    });
+    assert.deepEqual(reply.data.queues, {
+      todo: 1,
+      disagree: 1,
+      uncertain: 1,
+      audit: 2,
+      proposals: 0,
+    });
+    assert.equal(reply.data.agreement.judged, 1);
+    assert.equal(reply.data.items.total, 3);
+    assert.equal(reply.data.profile.rev, 1);
+    assert.deepEqual(reply.data.profile.slots, ["page:image"]);
+    assert.equal(reply.data.profile.tasks[0].id, "trace");
+    assert.equal(reply.data.not_available, undefined);
+    assert.equal(reply.data.rights.origin, "synthetic");
+    assert.deepEqual(reply.next, {
+      action: "items",
+      id: PLANS,
+      queue: "disagree",
+    });
+    // the same call on a dataset of another domain: no plan word is needed
+    const shelf = await read(client, { action: "dataset", id: SHELF });
+    assert.deepEqual(shelf.reply.data.labels, [
+      { name: "Cola", code: 1 },
+      { name: "Juice", code: 2 },
+    ]);
+    assert.equal(shelf.reply.data.raters.blind, false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("datasets lists datasets of labelled items with counts and the others read only", async () => {
+  const { client } = await setup();
+  try {
+    const { reply } = await read(client, { action: "datasets" });
+    const rows = reply.data.datasets as Record<string, any>[];
+    assert.equal(rows.length, 3);
+    const plans = rows.find((row) => row.id === PLANS)!;
+    assert.equal(plans.kind, "examples");
+    assert.equal(plans.items.total, 3);
+    assert.equal(plans.items.status.done, 2);
+    const boxes = rows.find((row) => row.id === BOXES)!;
+    assert.deepEqual(
+      { kind: boxes.kind, read_only: boxes.read_only, items: boxes.items },
+      { kind: "boxes", read_only: true, items: 12 },
+    );
+    assert.equal(reply.counts?.labelled, 2);
+  } finally {
+    await client.close();
+  }
+});
+
+test("item history lists the commits, and as_of_commit_seq reads one commit", async () => {
+  const { client } = await setup();
+  try {
+    const history = await read(client, {
+      action: "item",
+      id: PLANS,
+      item: "plan-03-p0",
+      history: true,
+    });
+    assert.deepEqual(history.reply.data.commits[0], {
+      seq: 41,
+      at: "2026-12-09T10:30:00Z",
+      added: 12,
+      removed: 0,
+    });
+    const pinned = await read(client, {
+      action: "item",
+      id: PLANS,
+      item: "plan-03-p0",
+      as_of_commit_seq: 12,
+    });
+    assert.equal(pinned.isError, false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a blind dataset shows only the caller's judgments, and the queue says so", async () => {
+  const { client } = await setup();
+  try {
+    const example = await read(client, {
+      action: "item",
+      id: PLANS,
+      item: "plan-03-p0",
+      detail: "full",
+    });
+    // the double answers account:42's two judgments only
+    assert.equal(example.reply.data.judgments.length, 2);
+    assert.ok(
+      example.reply.data.judgments.every(
+        (row: { rater: string }) => row.rater === "account:42",
+      ),
+    );
+    const queue = await read(client, {
+      action: "queue",
+      id: PLANS,
+      queue: "disagree",
+    });
+    assert.equal(queue.reply.data.blind, true);
+    assert.match(queue.reply.summary, /raters are blind/);
+    assert.equal(queue.reply.data.count, 1);
+  } finally {
+    await client.close();
+  }
+});
+
+test("profile reads the revision, and full gives no SHACL inline (M7)", async () => {
+  const { client } = await setup();
+  try {
+    const full = await read(client, {
+      action: "profile",
+      id: PLANS,
+      detail: "full",
+    });
+    assert.equal(full.reply.data.json.v, 1);
+    assert.equal(full.reply.data.shacl.available, false);
+    assert.ok(!full.text.includes("sh:NodeShape"));
+    const earlier = await read(client, {
+      action: "profile",
+      id: PLANS,
+      rev: 2,
+    });
+    assert.equal(earlier.isError, true);
+    assert.equal(earlier.reply.error?.code, "invalid_request");
+    assert.equal(earlier.reply.error?.param, "rev");
+    assert.match(
+      earlier.reply.error?.message ?? "",
+      /only the current revision, 1/,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("an action with no server route is refused by the schema and sends nothing", async () => {
+  const { client, double } = await setup();
+  try {
+    for (const [name, args] of [
+      ["lbb_datasets", { action: "releases", id: PLANS }],
+      ["lbb_datasets", { action: "release", id: PLANS }],
+      ["lbb_datasets", { action: "policy_check", rights_action: "train" }],
+      ["lbb_datasets", { action: "measurements", id: PLANS }],
+      ["lbb_datasets_manage", { action: "upload", id: PLANS }],
+      ["lbb_datasets_manage", { action: "import", id: PLANS }],
+      ["lbb_datasets_manage", { action: "propose", id: PLANS }],
+      ["lbb_datasets_manage", { action: "verdict", id: PLANS }],
+      ["lbb_datasets_manage", { action: "release_create", id: PLANS }],
+      ["lbb_datasets_manage", { action: "rights_draft", id: PLANS }],
+      ["lbb_datasets_delete", { target: "release", id: PLANS }],
+    ] as const) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, true, `${name} ${JSON.stringify(args)}`);
+    }
+    assert.equal(double.seen.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("an error of the server passes through unchanged, with its reasons", async () => {
+  const { client, double } = await setup();
+  try {
+    double.enabled = false;
+    const off = await read(client, { action: "items", id: PLANS });
+    assert.equal(off.isError, true);
+    assert.equal(off.reply.error?.code, "examples_not_enabled");
+    assert.equal(off.reply.error?.status, 409);
+    assert.equal(off.reply.error?.type, "conflict_error");
+    assert.equal(off.reply.error?.request_id, "req_test");
+    assert.equal(
+      off.reply.error?.doc_url,
+      "https://docs.littlebigbrain.com/sdks/errors/#examples_not_enabled",
+    );
+    double.enabled = true;
+    const refused = await manage(client, {
+      action: "items_save",
+      id: PLANS,
+      items: [
+        {
+          key: "plan-09",
+          status: "done",
+          annotations: [{ id: "a1", body: { kind: "label", label: "Pipe" } }],
+        },
+      ],
+    });
+    assert.equal(refused.isError, true);
+    assert.equal(refused.reply.error?.code, "example_invalid");
+    assert.equal(refused.reply.error?.status, 400);
+    assert.deepEqual(refused.reply.error?.details, [
+      {
+        example: "plan-09",
+        annotation: "a1",
+        path: "body.label",
+        message: "unknown label",
+        code: "label_unknown",
+      },
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+
+/** Everything the double holds, as text: a refused call leaves it as it was. */
+const stateOf = (double: ExamplesDouble) =>
+  JSON.stringify(
+    [...double.datasets.entries()].map(([id, ds]) => [
+      id,
+      ds.record,
+      [...ds.examples.entries()],
+      [...ds.adjudication.entries()],
+      [...ds.settled],
+    ]),
+  );
+
+/** What every action says while the server has examples datasets off, or has no examples routes. */
+function assertUnavailable(
+  { reply, isError, text }: { reply: Reply; isError: boolean; text: string },
+  label: string,
+  kind: "off" | "older",
+) {
+  assert.equal(isError, true, `${label}: ${text}`);
+  assert.ok(!text.includes("\n"), `${label}: one line`);
+  const error = reply.error!;
+  assert.equal(
+    error.code,
+    kind === "off" ? "examples_not_enabled" : "not_found",
+  );
+  assert.equal(error.status, kind === "off" ? 409 : 404, label);
+  assert.equal(error.request_id, "req_test", label);
+  assert.match(error.message, /nothing was read or written/i, label);
+  assert.match(error.message, /Retrying does not help/, label);
+  assert.match(
+    error.message,
+    kind === "off"
+      ? /LBB_EXAMPLES_DATASETS.*not switched on/s
+      : /older version.*no routes for datasets of labelled items|no routes for datasets of labelled items.*older version/s,
+    label,
+  );
+  // The words are plain: no domain word, no route table.
+  assert.ok(!/take-?off|drawing|plan\b|scale/i.test(error.message), label);
+}
+
+const ACTIONS_OFF: [string, Record<string, unknown>][] = [
+  ["lbb_datasets", { action: "dataset", id: PLANS }],
+  ["lbb_datasets", { action: "items", id: PLANS }],
+  ["lbb_datasets", { action: "items", id: PLANS, queue: "disagree" }],
+  ["lbb_datasets", { action: "item", id: PLANS, item: "plan-03-p0" }],
+  [
+    "lbb_datasets",
+    { action: "item", id: PLANS, item: "plan-03-p0", history: true },
+  ],
+  ["lbb_datasets", { action: "queue", id: PLANS, queue: "todo" }],
+  ["lbb_datasets", { action: "profile", id: PLANS }],
+  [
+    "lbb_datasets_manage",
+    {
+      action: "datasets_create",
+      name: "Off set",
+      template: "vision.measure",
+      idempotency_key: "off-1",
+    },
+  ],
+  [
+    "lbb_datasets_manage",
+    {
+      action: "profile_update",
+      id: PLANS,
+      profile: PLAN_PROFILE,
+      expected_rev: 1,
+    },
+  ],
+  [
+    "lbb_datasets_manage",
+    {
+      action: "items_save",
+      id: PLANS,
+      items: [{ key: "k-1", status: "todo" }],
+    },
+  ],
+  [
+    "lbb_datasets_manage",
+    {
+      action: "review_request",
+      id: PLANS,
+      queue: "todo",
+      raters: ["me"],
+      blind: true,
+    },
+  ],
+  [
+    "lbb_datasets_manage",
+    { action: "adjudicate", id: PLANS, item: "plan-03-p0" },
+  ],
+];
+
+test("with the server's examples setting off, every action that reads or writes answers one clear error and writes nothing", async () => {
+  const double = examplesDouble();
+  const asked: string[] = [];
+  const client = await connect(double.fetch, undefined, (params) => {
+    asked.push(params.message);
+    return { action: "accept", content: { confirm: true } };
+  });
+  try {
+    const before = stateOf(double);
+    double.enabled = false;
+    for (const [tool, args] of ACTIONS_OFF) {
+      assertUnavailable(
+        await call(client, tool, args),
+        `${tool} ${String(args.action)}`,
+        "off",
+      );
+    }
+    // The delete reads the dataset first: it asks nobody and deletes nothing.
+    assertUnavailable(
+      await call(client, "lbb_datasets_delete", {
+        target: "dataset",
+        id: PLANS,
+      }),
+      "lbb_datasets_delete dataset",
+      "off",
+    );
+    assert.deepEqual(asked, []);
+    assert.equal(stateOf(double), before, "the server holds what it held");
+    assert.ok(
+      writes(double).every((seen) => seen.path.startsWith("/v1/evals/")),
+      "a write is only an attempt on an examples route",
+    );
+    assert.ok(double.datasets.has(PLANS));
+    // A save refused before any request (a bad argument) keeps its own error.
+    const bad = await manage(client, { action: "items_save", id: PLANS });
+    assert.equal(bad.isError, true);
+    assert.equal(bad.reply.error?.code, "invalid_request");
+    // The server comes back on: the same call works, nothing was cached.
+    double.enabled = true;
+    const again = await read(client, { action: "dataset", id: PLANS });
+    assert.equal(again.isError, false, again.text);
+  } finally {
+    await client.close();
+  }
+});
+
+test("with the setting off, the actions that need no examples route still answer, and a dataset by name says why it is missing", async () => {
+  const { client, double } = await setup();
+  try {
+    double.enabled = false;
+    // guide and find send no examples request.
+    const guide = await read(client, { action: "guide" });
+    assert.equal(guide.isError, false, guide.text);
+    assert.equal(guide.reply.data.state.datasets.length, 0);
+    const find = await read(client, { action: "find" });
+    assert.equal(find.isError, false, find.text);
+    // A list leaves out the examples datasets, as the server does; the other kinds stay.
+    const list = await read(client, { action: "datasets" });
+    assert.equal(list.isError, false, list.text);
+    assert.ok(
+      list.reply.data.datasets.every((row: any) => row.kind !== "examples"),
+    );
+    assert.ok(list.reply.data.datasets.some((row: any) => row.id === BOXES));
+    // A list from a node that has the setting on, a counts read by a node that has it off:
+    // the list still answers, and the row has no counts.
+    double.enabled = true;
+    double.refuse.set("GET /v1/evals/datasets/get", {
+      status: 409,
+      error: {
+        type: "conflict_error",
+        code: "examples_not_enabled",
+        message: "off",
+        param: null,
+        request_id: "req_test",
+        doc_url: null,
+      },
+    });
+    const mixed = await read(client, { action: "datasets" });
+    assert.equal(mixed.isError, false, mixed.text);
+    assert.match(
+      mixed.reply.summary,
+      /counts of 1 dataset of labelled items are not shown/,
+    );
+    assert.ok(
+      mixed.reply.data.datasets.some(
+        (row: any) => row.kind === "examples" && row.items === undefined,
+      ),
+    );
+    assert.ok(
+      mixed.reply.data.datasets.some(
+        (row: any) => row.kind === "examples" && row.items !== undefined,
+      ),
+    );
+    double.enabled = false;
+    // By name the dataset cannot be found; the error names the setting.
+    const byName = await read(client, { action: "dataset", id: "Plans" });
+    assert.equal(byName.isError, true);
+    assert.equal(byName.reply.error?.code, "invalid_request");
+    assert.match(byName.reply.error?.message ?? "", /examples setting is off/);
+    assert.match(byName.reply.error?.message ?? "", /examples_not_enabled/);
+    assert.ok(
+      double.seen.every((seen) => !/\/examples|profile|report/.test(seen.path)),
+      "no examples route was called",
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("a server of an older version has no examples routes: every action says so in plain words", async () => {
+  const { client, double } = await setup();
+  try {
+    const before = stateOf(double);
+    double.noRoutes = true;
+    for (const [tool, args] of ACTIONS_OFF) {
+      // A dataset create with kind examples is refused by an older server as an unknown kind.
+      if (args.action === "datasets_create") continue;
+      assertUnavailable(
+        await call(client, tool, args),
+        `${tool} ${String(args.action)}`,
+        "older",
+      );
+    }
+    assert.equal(stateOf(double), before, "the server holds what it held");
+    // A 404 of another route, such as a graph that does not exist, keeps its own words.
+    double.noRoutes = false;
+    double.refuse.set("GET /v1/evals/examples", {
+      status: 404,
+      error: {
+        type: "invalid_request_error",
+        code: "not_found",
+        message: "no route for /v1/other",
+        param: null,
+        request_id: "req_test",
+        doc_url: null,
+      },
+    });
+    const other = await read(client, { action: "items", id: PLANS });
+    assert.equal(other.reply.error?.message, "no route for /v1/other");
+  } finally {
+    await client.close();
+  }
+});
+
+test("datasets_create makes a dataset from a template, with an idempotency key it echoes", async () => {
+  const { client, double } = await setup();
+  try {
+    const made = await manage(client, {
+      action: "datasets_create",
+      name: "New plans",
+      template: "vision.measure",
+      origin: "restricted",
+      idempotency_key: "make-1",
+    });
+    assert.equal(made.isError, false, made.text);
+    const sent = writes(double)[0]!;
+    assert.deepEqual(sent.body, {
+      name: "New plans",
+      kind: "examples",
+      template: "vision.measure",
+      origin: { kind: "restricted" },
+    });
+    assert.equal(sent.key, "make-1");
+    assert.equal(made.reply.data.idempotency_key, "make-1");
+    assert.equal(made.reply.data.origin, "restricted");
+    assert.deepEqual(
+      made.reply.data.labels.map((label: { name: string }) => label.name),
+      ["Flow", "Return", "Valve"],
+    );
+    assert.match(
+      made.reply.console ?? "",
+      /\/evals\/datasets\/ds_[0-9a-f]{24}\/label\?queue=todo$/,
+    );
+    assert.equal(made.reply.next?.action, "items_save");
+    assert.ok(!made.text.includes("\n") && made.text.length < 2_000);
+    // template or profile, one of the two
+    const both = await manage(client, {
+      action: "datasets_create",
+      name: "x",
+      template: "vision.measure",
+      profile: {},
+    });
+    assert.equal(both.reply.error?.code, "invalid_request");
+    const neither = await manage(client, {
+      action: "datasets_create",
+      name: "x",
+    });
+    assert.equal(neither.reply.error?.code, "invalid_request");
+    // an idempotency key the tool makes is echoed too
+    const auto = await manage(client, {
+      action: "datasets_create",
+      name: "Auto",
+      template: "pref.pairs",
+    });
+    assert.ok(writes(double).at(-1)!.key);
+    assert.equal(auto.reply.data.idempotency_key, writes(double).at(-1)!.key);
+  } finally {
+    await client.close();
+  }
+});
+
+test("profile_update checks the revision and passes profile_in_use through", async () => {
+  const { client, double } = await setup();
+  try {
+    const stale = await manage(client, {
+      action: "profile_update",
+      id: PLANS,
+      profile: PLAN_PROFILE,
+      expected_rev: 7,
+    });
+    assert.equal(stale.reply.error?.code, "example_rev_mismatch");
+    assert.equal(stale.reply.error?.param, "expected_rev");
+    const inUse = await manage(client, {
+      action: "profile_update",
+      id: PLANS,
+      profile: {
+        ...PLAN_PROFILE,
+        labels: [{ name: "Return", selectors: ["polyline"] }],
+      },
+      expected_rev: 1,
+    });
+    assert.equal(inUse.reply.error?.code, "profile_in_use");
+    assert.deepEqual(inUse.reply.error?.details, {
+      labels: { Flow: 2, Valve: 1 },
+    });
+    const ok = await manage(client, {
+      action: "profile_update",
+      id: PLANS,
+      profile: {
+        ...PLAN_PROFILE,
+        labels: [...PLAN_PROFILE.labels, { name: "Pump", selectors: ["box"] }],
+      },
+      expected_rev: 1,
+    });
+    assert.equal(ok.isError, false, ok.text);
+    assert.equal(ok.reply.data.profile.rev, 2);
+    assert.equal(ok.reply.data.labels.length, 4);
+    const sent = writes(double).at(-1)!;
+    assert.equal(sent.path, "/v1/evals/datasets/profile");
+    assert.equal((sent.body as { expected_rev: number }).expected_rev, 1);
+    const missing = await manage(client, {
+      action: "profile_update",
+      id: PLANS,
+      profile: {},
+    });
+    assert.equal(missing.reply.error?.param, "expected_rev");
+  } finally {
+    await client.close();
+  }
+});
+
+test("items_save tags the save via mcp, keeps expected_rev and answers the stable ids", async () => {
+  const { client, double } = await setup();
+  try {
+    const read1 = await read(client, {
+      action: "item",
+      id: PLANS,
+      item: "plan-02-p0",
+    });
+    const rev = read1.reply.data.rev as string;
+    const saved = await manage(client, {
+      action: "items_save",
+      id: "Heating plans",
+      items: [
+        {
+          key: "plan-02-p0",
+          status: "done",
+          expected_rev: rev,
+          slots: [
+            {
+              name: "page",
+              file: "b".repeat(64),
+              width: 2000,
+              height: 3000,
+              media: "image/png",
+            },
+          ],
+          annotations: [
+            {
+              id: "g-f9",
+              body: { kind: "label", label: "Flow" },
+              selector: {
+                t: "polyline",
+                v: [
+                  [5, 5],
+                  [5, 90],
+                ],
+              },
+              uncertain: true,
+            },
+            {
+              body: { kind: "label", label: "Return" },
+              selector: {
+                t: "polyline",
+                v: [
+                  [9, 5],
+                  [9, 90],
+                ],
+              },
+            },
+          ],
+        },
+        { key: "plan-10-p0", status: "todo" },
+      ],
+    });
+    assert.equal(saved.isError, false, saved.text);
+    const sent = writes(double)[0]!;
+    assert.equal((sent.body as { via: string }).via, "mcp");
+    assert.equal((sent.body as { dataset: string }).dataset, PLANS);
+    assert.ok(sent.key);
+    assert.equal(saved.reply.data.idempotency_key, sent.key);
+    assert.equal(saved.reply.data.via, "mcp");
+    assert.deepEqual(saved.reply.counts, { saved: 2, updated: 1, created: 1 });
+    assert.equal(saved.reply.data.saved[0].outcome, "updated");
+    assert.equal(saved.reply.data.saved[0].annotation_ids[0], "g-f9");
+    assert.match(
+      saved.reply.data.saved[0].annotation_ids[1],
+      /^an_[0-9a-f]{16}$/,
+    );
+    assert.equal(saved.reply.data.commit_seq, 41);
+    assert.match(saved.reply.summary, /tagged via mcp/);
+    // the annotations an agent wrote carry via mcp when the item is read again
+    const after = await read(client, {
+      action: "item",
+      id: PLANS,
+      item: "plan-02-p0",
+    });
+    assert.equal(after.reply.data.annotations.via_mcp, 2);
+    // a stale rev is the server's 409, nothing else of the request is written
+    const stale = await manage(client, {
+      action: "items_save",
+      id: PLANS,
+      items: [{ key: "plan-02-p0", status: "done", expected_rev: rev }],
+    });
+    assert.equal(stale.reply.error?.code, "example_rev_mismatch");
+    // a held-out item refuses an agent
+    const held = await manage(client, {
+      action: "items_save",
+      id: PLANS,
+      items: [{ key: "plan-11", status: "todo", split: "test" }],
+    });
+    assert.equal(held.reply.error?.details[0].code, "agent_write_on_held_out");
+    // more than 50 items never reach the server
+    const before = double.seen.length;
+    const many = await client.callTool({
+      name: "lbb_datasets_manage",
+      arguments: {
+        action: "items_save",
+        id: PLANS,
+        items: Array.from({ length: 51 }, (_, index) => ({
+          key: `k${index}`,
+          status: "todo",
+        })),
+      },
+    });
+    assert.equal(many.isError, true);
+    assert.equal(double.seen.length, before);
+    const none = await manage(client, { action: "items_save", id: PLANS });
+    assert.equal(none.reply.error?.param, "items");
+  } finally {
+    await client.close();
+  }
+});
+
+test("review_request answers one console link per rater and stores nothing", async () => {
+  const { client, double } = await setup();
+  try {
+    const { reply, isError, text } = await manage(client, {
+      action: "review_request",
+      id: PLANS,
+      queue: "todo",
+      raters: ["me", "alice"],
+      blind: true,
+    });
+    assert.equal(isError, false, text);
+    assert.equal(reply.data.raters.length, 2);
+    assert.deepEqual(reply.data.raters[0], {
+      rater: "me",
+      console: `https://cloud.littlebigbrain.com/#/g/g/evals/datasets/${PLANS}/label?queue=todo`,
+    });
+    assert.equal(reply.data.count, 1);
+    assert.equal(writes(double).length, 0);
+    const wrong = await manage(client, {
+      action: "review_request",
+      id: PLANS,
+      queue: "todo",
+      raters: ["me"],
+      blind: false,
+    });
+    assert.equal(wrong.reply.error?.param, "blind");
+  } finally {
+    await client.close();
+  }
+});
+
+test("adjudicate runs the rule, or settles the items with an owner pick", async () => {
+  const { client, double } = await setup();
+  try {
+    const before = await manage(client, {
+      action: "adjudicate",
+      id: PLANS,
+      item: "plan-03-p0",
+    });
+    assert.equal(before.isError, false, before.text);
+    assert.equal(before.reply.counts?.waiting, 1);
+    assert.ok(!before.text.includes("j42-r2"), "no judgment id at compact");
+    assert.deepEqual(before.reply.next, {
+      action: "item",
+      id: PLANS,
+      item: "plan-03-p0",
+      detail: "full",
+    });
+    const picked = await manage(client, {
+      action: "adjudicate",
+      id: PLANS,
+      item: "plan-03-p0",
+      pick: ["j42-r2"],
+      detail: "full",
+    });
+    assert.equal(picked.reply.data.adjudication.resolved, true);
+    assert.equal(picked.reply.counts?.waiting, 0);
+    assert.deepEqual((writes(double).at(-1)!.body as { pick: string[] }).pick, [
+      "j42-r2",
+    ]);
+    // the item now leaves the disagree queue as resolved
+    const queue = await read(client, {
+      action: "items",
+      id: PLANS,
+      queue: "disagree",
+      resolved: true,
+    });
+    assert.deepEqual(
+      queue.reply.data.items.map((row: { key: string }) => row.key),
+      ["plan-03-p0"],
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("lbb_datasets_delete asks the person first and sends nothing when they decline", async () => {
+  const double = examplesDouble();
+  const asked: string[] = [];
+  const client = await connect(double.fetch, undefined, (params) => {
+    asked.push(params.message);
+    return { action: "accept", content: { confirm: asked.length > 1 } };
+  });
+  try {
+    const declined = await call(client, "lbb_datasets_delete", {
+      target: "dataset",
+      id: SHELF,
+    });
+    assert.equal(declined.reply.error?.code, "approval_declined");
+    assert.equal(writes(double).length, 0);
+    assert.match(asked[0] ?? "", /Delete the dataset "Shelf photos"/);
+    assert.match(asked[0] ?? "", /with its 2 items/);
+    assert.match(asked[0] ?? "", /facts stay in the graph's history/);
+    const approved = await call(client, "lbb_datasets_delete", {
+      target: "dataset",
+      id: SHELF,
+    });
+    assert.equal(approved.isError, false, approved.text);
+    assert.deepEqual(approved.reply.data.deleted, true);
+    assert.deepEqual(
+      writes(double).map((seen) => [seen.method, seen.path, seen.query.id]),
+      [["DELETE", "/v1/evals/datasets", SHELF]],
+    );
+    assert.ok(!double.datasets.has(SHELF));
+  } finally {
+    await client.close();
+  }
+});
+
+test("lbb_datasets_delete is refused when the client cannot ask", async () => {
+  const { client, double } = await setup();
+  try {
+    const refused = await call(client, "lbb_datasets_delete", {
+      target: "dataset",
+      id: SHELF,
+    });
+    assert.equal(refused.reply.error?.code, "approval_required");
+    assert.equal(writes(double).length, 0);
+    assert.equal(double.seen.length, 0, "nothing is read or sent");
+  } finally {
+    await client.close();
+  }
+});
+
+test("find lists Files by type and the box datasets, with a rights hint", async () => {
+  const { client } = await setup();
+  try {
+    const { reply, isError } = await read(client, {
+      action: "find",
+      media: "application/pdf",
+    });
+    assert.equal(isError, false);
+    const files = (reply.data.sources as Record<string, any>[]).filter(
+      (source) => source.kind === "files",
+    );
+    assert.equal(files.length, 1);
+    assert.equal(files[0]!.media, "application/pdf");
+    assert.equal(files[0]!.count, 2);
+    assert.equal(files[0]!.bytes, 6_100_000);
+    assert.deepEqual(files[0]!.sample, [
+      { name: "contract.pdf", sha256: "e".repeat(64) },
+      { name: "spec.pdf", sha256: "f".repeat(64) },
+    ]);
+    assert.match(files[0]!.rights_hint, /trainable unless marked/);
+    assert.equal(files[0]!.import, undefined);
+    assert.equal(files[0]!.import_available, undefined);
+    const sources = await read(client, { action: "find", kinds: ["dataset"] });
+    assert.deepEqual(
+      sources.reply.data.sources.map(
+        (source: { id: string; dataset_kind: string }) => [
+          source.id,
+          source.dataset_kind,
+        ],
+      ),
+      [[BOXES, "boxes"]],
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("guide gives the loop in six lines and the next call for the state", async () => {
+  const { client } = await setup();
+  try {
+    const { reply } = await read(client, { action: "guide" });
+    assert.equal(reply.data.loop.length, 6);
+    assert.deepEqual(
+      reply.data.state.datasets.map((d: { id: string }) => d.id),
+      [PLANS, SHELF],
+    );
+    assert.deepEqual(reply.next, { action: "dataset", id: PLANS });
+    assert.equal(reply.data.available, undefined);
+    assert.equal(reply.data.not_available, undefined);
+    assert.doesNotMatch(
+      JSON.stringify(reply.data.loop),
+      /lbb_examples|come later/,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("items_save sends the properties of the item itself, and item reads them back", async () => {
+  const { client, double } = await setup();
+  try {
+    const saved = await manage(client, {
+      action: "items_save",
+      id: PLANS,
+      items: [
+        {
+          key: "plan-11",
+          status: "done",
+          properties: { size: "DN 25", floor: "2" },
+        },
+      ],
+    });
+    assert.equal(saved.isError, false, saved.text);
+    const sent = writes(double).at(-1)!;
+    assert.deepEqual(sent.body.examples[0].properties, {
+      size: "DN 25",
+      floor: "2",
+    });
+    const got = await read(client, {
+      action: "item",
+      id: PLANS,
+      item: "plan-11",
+    });
+    assert.equal(got.isError, false, got.text);
+    assert.deepEqual(got.reply.data.properties, { size: "DN 25", floor: "2" });
+    assert.ok(got.text.length <= 2_000, "still one short line at compact");
+  } finally {
+    await client.close();
+  }
+});
+
+test("an item with a save in parts that is open shows it, at every detail", () => {
+  const read = {
+    object: "example",
+    dataset: PLANS,
+    id: "ex_1",
+    rev: "rv_1",
+    me: "key:7",
+    saving: { save: "sv_1", done: 1, parts: 3 },
+    example: { key: "plan-12", status: "todo" },
+  } as unknown as Parameters<typeof itemData>[0];
+  for (const detail of ["compact", "standard", "full"] as const) {
+    const { data } = itemData(read, detail, { offset: 0, size: 10 });
+    assert.deepEqual(data.saving, { save: "sv_1", done: 1, parts: 3 }, detail);
+  }
+  const plain = itemData(
+    { ...read, saving: undefined } as unknown as Parameters<typeof itemData>[0],
+    "compact",
+    { offset: 0, size: 10 },
+  );
+  assert.equal("saving" in plain.data, false);
+});
