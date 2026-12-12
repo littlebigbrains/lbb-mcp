@@ -60,6 +60,9 @@ export const TOOL_TITLES: Readonly<Record<string, string>> = {
   lbb_evals: "Read evals",
   lbb_evals_manage: "Manage evals",
   lbb_evals_delete: "Delete eval dataset",
+  lbb_datasets: "Read datasets",
+  lbb_datasets_manage: "Manage datasets",
+  lbb_datasets_delete: "Delete dataset",
   lbb_reviews: "Read reviews",
   lbb_reviews_manage: "Manage reviews",
   lbb_sandboxes: "Read sandboxes",
@@ -846,7 +849,7 @@ export const boxRunSchema = z
       .max(1000)
       .optional()
       .describe(
-        "The most the run can charge, EUR with VAT, two decimals (default 10). The run holds what it can charge from the prepaid balance.",
+        "The most the run can charge, in the currency of the account's prepaid balance (EUR with VAT, or USD before tax), two decimals (default 10). The run holds what it can charge from the prepaid balance.",
       ),
     max_minutes: z
       .number()
@@ -855,6 +858,45 @@ export const boxRunSchema = z
       .max(720)
       .optional()
       .describe("The longest the GPU is held, in minutes (default 120)"),
+  })
+  .strict();
+
+/** A dataset of a training run, and what it is for. */
+export const modelDatasetSchema = z
+  .object({
+    id: z.string().min(1).describe("A dataset of kind boxes (ds_…)"),
+    role: z
+      .enum(["train", "val"])
+      .describe(
+        "train: the run trains on its items. val: the recipe validates on them. At least one dataset is train.",
+      ),
+    weight: z
+      .number()
+      .gt(0)
+      .optional()
+      .describe(
+        "The dataset's share of the training mix, more than 0 (default 1). Only a train dataset has one; the shares are relative to each other.",
+      ),
+  })
+  .strict();
+
+/** A dataset the model is evaluated on in the same pod, and where the result goes. */
+export const modelEvaluateSchema = z
+  .object({
+    dataset: z
+      .string()
+      .min(1)
+      .describe(
+        "A dataset of kind boxes that shares no image with the training datasets (train_eval_overlap)",
+      ),
+    experiment: z
+      .string()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        "A box experiment (exp_…) on that dataset that gets an arm of the model's predictions. Default: a new experiment.",
+      ),
   })
   .strict();
 
