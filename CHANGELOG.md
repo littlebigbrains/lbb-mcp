@@ -4,6 +4,41 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+## 0.23.0 (2026-12-13)
+
+- Require `@littlebigbrain/client` ^0.42.0. New actions check the server's capabilities.
+- Compare models in one graph with six read-only `lbb_evals` actions: `models`, `model_diff`,
+  `effects`, `seeds`, `progress` and `best`. They require `model_comparison_reads_v1`, keep `scored`
+  and `reported` results separate and show the server's intervals, verdicts, warnings and scan limits.
+  Check `data.scan.complete` for partial results and follow `next` for more table rows.
+- `effects`, `progress` and `best` accept `direction=higher` or `lower` for one exact `reported`
+  column key from `models`. Both choices require `model_comparison_direction_v1` as well as comparison
+  reads. The server must confirm the choice even on empty results. Omitting it still favors higher
+  values. Ranking never reverses signed differences or establishes a finding.
+- `effects` includes model details only for displayed pairs and counts omitted pairs and models
+  separately at full detail. Its suggested `model_diff` keeps the graph, not the ranking. `progress`
+  says when earlier record-setting points were omitted. Comparison answers count omissions in
+  `data.omitted` and enforce an 80,000-character limit on the final JSON. If the result still cannot
+  fit, the tool returns `output_too_large` rather than cutting warnings or scan details.
+- `lbb_datasets` adds `versions`, `version` (split counts, leak checks, rights and exclusions) and
+  `policy_check` for a dataset, item or version. `lbb_datasets_manage` adds `rights_draft` to mark
+  data “do not train” immediately. MCP cannot draft or sign a grant.
+- `lbb_datasets_manage` adds `upload` for a signed PUT URL and `import` for up to 500 items per call
+  from Files, archives, datasets, COCO or JSON Lines. File lists take no offset or limit. Imports are
+  tagged `via: mcp`; an agent cannot supply gold annotations for test or holdout items.
+- `version_create`, `import` and `rights_draft` preview by default. After approval, repeat the
+  preview's `next` arguments with `dry_run: false`. The confirmation binds the resolved environment,
+  graph, request and idempotency key. Hosts can supply `LbbServerOptions.confirmScope`.
+- `version_create` requires `dataset_versions_pin_v1` and pins the preview's commit, graph epoch and
+  profile revision. A stale pin blocks a new build. Retry with the same pin and key to recover the
+  original version. Rights are checked again at build time. Imports and rights marks are not pinned.
+- `lbb_datasets` reads grouped `measurements` on completed examples in a live dataset and supports
+  `export` with `format=measurements_csv` on servers with `evals_measurements_v1`. Check `data.account`
+  and `data.complete` for omissions. Oversized exports point to paged reads instead of cutting the CSV.
+- `lbb_datasets` `find` reads at most 600 Files per call and starts no new page after 15 seconds.
+  Follow `data.next_cursor` for more Files and add the per-call counts. Datasets appear only on the
+  first call.
+
 ## 0.22.0 (2026-12-12)
 
 - Numbers an agent states of a model, and a backfill of models: `lbb_evals_manage` has `model_results` and
