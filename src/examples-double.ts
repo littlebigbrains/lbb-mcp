@@ -352,7 +352,15 @@ function seed(): Map<string, DatasetState> {
   return state;
 }
 
-const FILES = [
+/** A File as `GET /v1/files` lists it, without `uploaded_at`. */
+export interface DoubleFile {
+  sha256: string;
+  name: string;
+  content_type: string;
+  bytes: number;
+}
+
+const FILES: DoubleFile[] = [
   {
     sha256: "0251ceacc2f342a205d181aaf42bbc4af61591b68098e6b1e8cad05e5d0b40d3",
     name: "plan-03.png",
@@ -386,6 +394,11 @@ export interface ExamplesDouble {
   /** The datasets by id. */
   datasets: Map<string, DatasetState>;
   /**
+   * The Files `GET /v1/files` lists, in the order it lists them. The route pages them by `limit`
+   * (default 1,000) and `after` (the `next` it answered), and answers `next: null` after the last.
+   */
+  files: DoubleFile[];
+  /**
    * While false, as on a server whose `LBB_EXAMPLES_DATASETS` is off: every examples route
    * answers 409 `examples_not_enabled`, a list leaves out the examples datasets, and a read of
    * one answers the same 409.
@@ -395,16 +408,33 @@ export interface ExamplesDouble {
   noRoutes: boolean;
   /** The next answer of a route, instead of the double's own: [method path] -> error. */
   refuse: Map<string, { status: number; error: Json }>;
+  /** The capabilities `GET /version` lists; a server of an older version (`noRoutes`) lists none. */
+  capabilities: string[];
+  /**
+   * The measurements a test sets, by `<dataset id>:<measurement id>`: the whole answer of the
+   * route without its paging fields. The double pages `groups` by `limit` and `cursor` (`m1.<offset>`)
+   * and answers the `csv` the test set for `format=measurements_csv`, unchanged.
+   */
+  measurements: Map<string, Json>;
   commit: number;
+}
+
+/** The offset a `GET /v1/files` cursor (`fl.<offset>`) names, or undefined for any other text. */
+function cursorOffset(cursor: string): number | undefined {
+  const match = /^fl\.(\d+)$/.exec(cursor);
+  return match ? Number(match[1]) : undefined;
 }
 
 export function examplesDouble(): ExamplesDouble {
   const double: ExamplesDouble = {
     seen: [],
     datasets: seed(),
+    files: [...FILES],
     enabled: true,
     noRoutes: false,
     refuse: new Map(),
+    capabilities: ["evals_measurements_v1"],
+    measurements: new Map(),
     commit: 40,
     fetch: async () => {
       throw new Error("replaced below");
@@ -525,8 +555,17 @@ export function examplesDouble(): ExamplesDouble {
       double.refuse.delete(`${method} ${url.pathname}`);
       return answer(forced.status, { error: forced.error });
     }
+    if (method === "GET" && url.pathname === "/version")
+      return answer(200, {
+        version: "2026-10-27",
+        capabilities: double.noRoutes ? [] : double.capabilities,
+        git_commit: "test",
+        built_at: "test",
+        persisted_format: "test",
+      });
     const examplesRoute =
       url.pathname.startsWith("/v1/evals/examples") ||
+      url.pathname === "/v1/evals/measurements" ||
       url.pathname === "/v1/evals/datasets/profile" ||
       url.pathname === "/v1/evals/datasets/report";
     if (examplesRoute && double.noRoutes)
@@ -551,14 +590,27 @@ export function examplesDouble(): ExamplesDouble {
       id ? double.datasets.get(id) : undefined;
 
     // ---- Files
-    if (method === "GET" && url.pathname === "/v1/files")
+    if (method === "GET" && url.pathname === "/v1/files") {
+      const limit = Number(query.limit ?? 1000);
+      const start = query.after === undefined ? 0 : cursorOffset(query.after);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
+        return error(400, "invalid_request", "limit must be 1 to 1000", {
+          param: "limit",
+        });
+      if (start === undefined)
+        return error(400, "invalid_request", "after is not a cursor", {
+          param: "after",
+        });
+      const page = double.files.slice(start, start + limit);
+      const end = start + page.length;
       return answer(200, {
-        files: FILES.map((file) => ({
+        files: page.map((file) => ({
           ...file,
           uploaded_at: "2026-12-09T09:00:00Z",
         })),
-        next: null,
+        next: end < double.files.length ? `fl.${end}` : null,
       });
+    }
 
     // ---- datasets
     if (url.pathname === "/v1/evals/datasets") {
@@ -956,6 +1008,51 @@ export function examplesDouble(): ExamplesDouble {
         id: exampleId(ds.record.id, body.example),
         ...(double.commit ? { commit_seq: double.commit } : {}),
         adjudication,
+      });
+    }
+    if (method === "GET" && url.pathname === "/v1/evals/measurements") {
+      const ds = datasetOf(query.dataset);
+      if (!ds) return error(404, "not_found", "no such dataset");
+      const declared = (ds.record.profile?.measurements ?? []) as Json[];
+      const id =
+        query.measurement ??
+        (declared.length === 1 ? declared[0]!.id : undefined);
+      if (!id)
+        return error(
+          400,
+          "invalid_request",
+          `the profile declares ${declared.length} measurements (${declared.map((m) => m.id).join(", ")}): name one with \`measurement\``,
+          { param: "measurement" },
+        );
+      const found = double.measurements.get(`${ds.record.id}:${id}`);
+      if (!found)
+        return error(
+          400,
+          "invalid_request",
+          `the profile has no measurement ${JSON.stringify(id)}`,
+          { param: "measurement" },
+        );
+      if (found.refuse)
+        return error(400, found.refuse.code, found.refuse.message, {
+          param: "measurement",
+        });
+      const csv = query.format === "measurements_csv";
+      const all = found.groups as Json[];
+      const offset = query.cursor
+        ? Number(query.cursor.replace(/^m1\./, ""))
+        : 0;
+      const groups = csv
+        ? []
+        : all.slice(offset, offset + Number(query.limit ?? 500));
+      const end = offset + groups.length;
+      const more = !csv && end < all.length;
+      // The export is the text a test sets in `csv`, as the server made it: the double makes none.
+      return answer(200, {
+        ...found,
+        groups,
+        has_more: more,
+        ...(more ? { next_cursor: `m1.${end}` } : {}),
+        ...(csv ? { csv: found.csv } : {}),
       });
     }
     return error(

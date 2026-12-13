@@ -11,7 +11,7 @@
 //   `next.detail` say so (M19).
 // - Every answer about an object has `console`, a full URL (M16).
 import { Buffer } from "node:buffer";
-import { LbbError } from "@littlebigbrain/client";
+import { LbbCapabilityError, LbbError } from "@littlebigbrain/client";
 import { ToolError } from "./tool-runtime.js";
 
 /** The cap of one tool result, as the other tools have it. */
@@ -36,6 +36,12 @@ export interface Answer {
   truncated?: true;
   next?: Record<string, unknown>;
   console?: string;
+  /**
+   * For a never-cut field that can pass the cap: the way to read it whole. `capAnswer`
+   * uses it in place of the field when the field alone is more than one answer holds, and
+   * it is not part of what the client reads.
+   */
+  fetch?: Partial<Record<(typeof NEVER_CUT_FIELDS)[number], string>>;
 }
 
 /** The error envelope of the dataset tools (M17). `details` holds the reasons of a refusal. */
@@ -86,12 +92,16 @@ export class BadArgument extends ToolError {
  * status and the request id of the error stay as the server sent them.
  */
 export function unavailableText(error: LbbError): string | undefined {
+  if (error.code === "release_head_moved")
+    return `No dataset version was made: nothing was bound, queued or written. The dataset or its profile changed after the preview, or the idempotency_key already froze another state (a key names one version; use a new key for a new preview). ${error.message}. Preview again, show the person the new numbers, and use the new next arguments; the old confirm value does not apply.`;
+  if (error.code === "graph_epoch_changed")
+    return `The graph was made again after the preview, so no dataset version was made: nothing was bound, queued or written. Preview again against the graph as it is now.`;
   if (error.code === "examples_not_enabled")
     return `Datasets of labelled items are off on this server (its setting LBB_EXAMPLES_DATASETS), so nothing was read or written. Retrying does not help. Tell the person that these datasets are not switched on for this environment yet; the operator turns the setting on. Datasets of the kinds values and boxes work as before (lbb_evals).`;
   if (
     error.status === 404 &&
     error.code === "not_found" &&
-    /^no route for \/v1\/evals\/(?:examples|datasets\/(?:profile|report))\b/.test(
+    /^no route for \/v1\/(?:evals\/(?:examples|releases|rights|datasets\/(?:profile|report))|files\/upload-url)\b/.test(
       error.message,
     )
   )
@@ -111,6 +121,18 @@ export function errorPayload(error: unknown): ErrorPayload {
       doc_url: error.docUrl ?? null,
       status: error.status,
       ...(error.details !== undefined ? { details: error.details } : {}),
+    };
+  }
+  if (error instanceof LbbCapabilityError) {
+    // The server's /version does not list the capability: it is an older build. Nothing was read.
+    return {
+      type: "tool_error",
+      code: "capability_missing",
+      message: `This server does not advertise ${error.capability}: it is an older version than this read, so nothing was read. Retrying does not help until the server is updated. Tell the person.`,
+      param: null,
+      request_id: null,
+      doc_url: null,
+      status: null,
     };
   }
   if (error instanceof ToolError) {
@@ -230,6 +252,10 @@ export function consoleLinks(scope: ConsoleScope) {
     dataset: (ds: string) => consoleUrl(scope, `/evals/datasets/${ds}`),
     label: (ds: string, queue?: string, item?: string) =>
       consoleUrl(scope, `/evals/datasets/${ds}/label`, { queue, item }),
+    version: (ds: string, version: string) =>
+      consoleUrl(scope, `/evals/datasets/${ds}/releases/${version}`),
+    rights: (ds: string, draft?: string) =>
+      consoleUrl(scope, `/evals/datasets/${ds}/rights`, { draft }),
   };
 }
 

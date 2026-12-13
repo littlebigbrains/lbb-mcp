@@ -24,6 +24,9 @@ import {
   manageAction,
   type ManageArgs,
 } from "./examples-manage.js";
+import { IMPORT_KINDS } from "./examples-intake.js";
+import { RIGHTS_ACTIONS } from "./examples-versions.js";
+import { type WriteApproval, writeBinding } from "./examples-confirm.js";
 import {
   QUEUES,
   READ_ACTIONS,
@@ -49,7 +52,8 @@ async function respond(
   run: () => Promise<Answer>,
 ): Promise<ReturnType<typeof examplesResult>> {
   try {
-    return examplesResult(capAnswer(plain(await run())));
+    const { fetch, ...answer } = plain(await run());
+    return examplesResult(capAnswer(answer, { fetch }));
   } catch (error) {
     return examplesError(await enrichError(client, error));
   }
@@ -58,9 +62,9 @@ async function respond(
 const ARGUMENT_RULES =
   "Arguments are flat. No argument of an action is named action, graph or detail. id is a dataset's id (ds_…) or its exact name; item is an item's key or its id (ex_…). detail is compact (default: one line of JSON of about 2,000 characters, no gold geometry and no judgment id), standard (adds the selector types: polyline, point, box) or full (adds geometry, judgment ids and derived_from). A list takes limit and cursor and answers next_cursor. Every answer is {summary, data, counts, truncated, next, console}: next holds the exact arguments of the call to make next, and console is a full URL to show the user (not for guide and find). data.labels, data.policy, data.rights, data.dropped, data.excluded and data.test_only are never cut at any detail. A result over 80,000 characters is cut, long strings first, and truncated and next.detail say so. An error is {error: {type, code, message, param, request_id, doc_url, status, details?}}; details holds the reasons of a refusal. While the server's setting for datasets of labelled items is off every action answers 409 examples_not_enabled, and a server of an older version has no routes for these datasets and answers 404 not_found; both answers say in plain words that nothing was read or written, and retrying does not help: tell the person.";
 
-const READ_DESCRIPTION = `Read datasets of labelled items: small sets of named slots (an image, a page, a text, a pair of answers) with labels on them, under a task profile that names the labels, the raters and the tasks. People label the items in the console; an agent reads progress and saves items. The writes are in lbb_datasets_manage, deletes in lbb_datasets_delete. The kinds values and boxes are read in lbb_evals. ${ARGUMENT_RULES} Start with guide: the loop in six lines and the next call. find lists candidate sources (Files by type, box and values datasets) with a rights hint. datasets lists the graph's datasets (datasets of labelled items, and datasets of the kinds boxes and values, read only), dataset reads one: profile summary, the whole label list, tasks, raters, the queues, agreement per judged answer and a rights summary. items lists a dataset's items (status, split, label, queue todo, disagree, proposals, uncertain or audit, resolved): ids, keys, status, annotation counts; a split is the one set on the live item. item reads one item: slots (Files as names and sizes), annotations and judgments by detail, the adjudication and its rev; as_of_commit_seq reads it as that commit left it; history true lists the commits that changed it, newest first. queue gives the count of a queue, its first items and the label-page link. profile reads the profile; full adds the whole JSON.`;
+const READ_DESCRIPTION = `Read datasets of labelled items: small sets of named slots (an image, a page, a text, a pair of answers) with labels on them, under a task profile that names the labels, the raters and the tasks. People label the items in the console; an agent reads progress and saves items. The writes are in lbb_datasets_manage, deletes in lbb_datasets_delete. The kinds values and boxes are read in lbb_evals. ${ARGUMENT_RULES} Start with guide: the loop in six lines and the next call. find lists candidate sources (Files by type, box and values datasets) with a rights hint. It reads at most 600 Files a call, and its counts are for those Files: while data.more_files is true, call find again with cursor set to data.next_cursor (next holds that call) and add the counts up; the datasets are in the first answer only. datasets lists the graph's datasets (datasets of labelled items, and datasets of the kinds boxes and values, read only), dataset reads one: profile summary, the whole label list, tasks, raters, the queues, agreement per judged answer and a rights summary. items lists a dataset's items (status, split, label, queue todo, disagree, proposals, uncertain or audit, resolved): ids, keys, status, annotation counts; a split is the one set on the live item. item reads one item: slots (Files as names and sizes), annotations and judgments by detail, the adjudication and its rev; as_of_commit_seq reads it as that commit left it; history true lists the commits that changed it, newest first. queue gives the count of a queue, its first items and the label-page link. profile reads the profile; full adds the whole JSON. measurements sums one measurement of the profile (dataset lists the ids in data.measurements) over the completed gold of the live dataset: count, length, area or the sum of a property, in groups by the keys the profile names. Each group has its value, items and annotations. The unit is the profile's calibration unit; a profile without one measures in px and px2, and px is never added to a real unit. Items that are not done are never measured. data.account counts every item and gold shape left out (no calibration, an open save, a scale that cannot be applied), and data.complete is false when any was: never give a total as complete when it is not. Every page is read at one commit (commit_seq): follow next. A sum over values in two units is refused (measurement_units_mixed). export with format measurements_csv answers the groups as CSV text in data.csv when they fit one answer; when they do not, it says so and sends nothing cut. Every text cell of the CSV is guarded against formula injection. A server of an older version answers capability_missing and nothing is read. versions lists the dataset's dataset versions (frozen copies of the dataset: its items with their labels, the splits, the profile and the rights decisions), newest first; a version that is queued, building or failed is not listed, so read it by id. version reads one by id (rel_ and 24 hex characters) or exact name: its state, counts by split, the leak check, and, never cut, the rights result of each checked use (policy), the items kept for tests only because a do not train mark covers them (test_only) and the items left out (excluded), each with the node, policy, rule and sentence that decided. The check for near-duplicate images is incomplete while the Files have no fingerprints; the answer says so. policy_check (rights_action, and one of item or version, or neither for the whole dataset; processor, region, purpose and date name where the use happens) answers permit, deny or partial with the policies and rules that decided and the first 20 denied items (data.rights, never cut); it changes nothing. Data trains unless a do not train mark covers it, or covers a File it derives from. These actions need the server's examples setting on for the environment and a server that has dataset versions (capabilities dataset_versions_v1 and dataset_rights_v1).`;
 
-const MANAGE_DESCRIPTION = `Write datasets of labelled items: make a dataset, change its profile, save items, ask people to label, settle disagreements. The reads are in lbb_datasets. ${ARGUMENT_RULES} datasets_create makes a dataset from template (a template name, for example vision.measure or pref.pairs) or profile (a task profile of at most 64 labels), with origin (where the data came from: ${ORIGINS.join(", ")}; default upload), and answers the dataset and its label-page link. profile_update replaces the profile against expected_rev (the profile revision you read; another value is 409 example_rev_mismatch); a label keeps its code by name, and a change that would invalidate saved annotations is 409 profile_in_use with counts. items_save saves 1 to ${ITEMS_PER_SAVE} items in one commit; each item is its whole state (an annotation it leaves out is removed), holds in properties the properties of the item itself that the profile declares on the item, and takes expected_rev, the rev you read, so a change by a person in the console is not overwritten (409 example_rev_mismatch). Every annotation you write is tagged via mcp; an agent write on an item in test or holdout is refused (example_invalid, agent_write_on_held_out); a refusal lists every reason in details and writes nothing. People confirm what becomes truth: do not treat your own labels as gold without a person. review_request (id, queue, raters, blind) answers one console link per rater; blind follows the profile. adjudicate (id, item, optionally pick = judgment ids, read with item detail=full) runs the dataset's rule now, or settles the undecided annotations with an owner pick. Writes send an idempotency key (yours in idempotency_key, or one the tool makes) and echo it; the same key again changes nothing. Widening rights is for an admin in the console; a prohibition (do not train) will apply at once. Delete with lbb_datasets_delete.`;
+const MANAGE_DESCRIPTION = `Write datasets of labelled items: make a dataset, change its profile, bring items in, save items, ask people to label, settle disagreements, freeze a dataset version, mark data do not train. The reads are in lbb_datasets. ${ARGUMENT_RULES} datasets_create makes a dataset from template (a template name, for example vision.measure or pref.pairs) or profile (a task profile of at most 64 labels), with origin (where the data came from: ${ORIGINS.join(", ")}; default upload), and answers the dataset and its label-page link. profile_update replaces the profile against expected_rev (the profile revision you read; another value is 409 example_rev_mismatch); a label keeps its code by name, and a change that would invalidate saved annotations is 409 profile_in_use with counts. items_save saves 1 to ${ITEMS_PER_SAVE} items in one commit; each item is its whole state (an annotation it leaves out is removed), holds in properties the properties of the item itself that the profile declares on the item, and takes expected_rev, the rev you read, so a change by a person in the console is not overwritten (409 example_rev_mismatch). Every annotation you write is tagged via mcp; an agent write on an item in test or holdout is refused (example_invalid, agent_write_on_held_out); a refusal lists every reason in details and writes nothing. People confirm what becomes truth: do not treat your own labels as gold without a person. review_request (id, queue, raters, blind) answers one console link per rater; blind follows the profile. adjudicate (id, item, optionally pick = judgment ids, read with item detail=full) runs the dataset's rule now, or settles the undecided annotations with an owner pick. Writes send an idempotency key (yours in idempotency_key, or one the tool makes) and echo it; the same key again changes nothing. version_create (id, name; optional split_rule, rights_actions, context, refuse_near_duplicates, near_duplicate_bits, near_duplicate_text) freezes the dataset as a dataset version: exactly the state its preview read, or none. The preview answers data.snapshot (as_of_commit_seq, graph_epoch, profile_rev, each a decimal string) and next, whose arguments (expected_commit_seq, expected_graph_epoch, expected_profile_rev, confirm, idempotency_key) the write repeats unchanged; the server makes the version only if the dataset is still at that commit and the graph is the same one (409 release_head_moved or graph_epoch_changed: nothing was written; preview again). It never previews a later state and creates it. A retry of the same call, with the same key and pin, answers the version the first call queued even after the dataset changed. A server without the capability dataset_versions_pin_v1 is refused, in the preview too. It is built in the background and stays queued until a model workflow process runs on the server: tell the person if it does not leave queued. upload (name, bytes, sha256, media, batch) answers a signed URL, valid 15 minutes, to which the agent sends one File's exact bytes with a PUT from where the File is. The tool sends no bytes. The URL is a credential: do not paste it anywhere. batch true takes an archive (.tar or .tar.zst). import (id, source {kind files | archive | dataset | coco | jsonl, files, file, dataset, offset, limit}, mapping) brings items in, at most 500 a call: offset and limit take a window of a larger source, and the answer's next_offset says where the next call starts. An item that exists already is replaced by its new state, and the annotations are tagged via mcp. rights_draft (id, effect prohibit, rights_action, node dataset or file:<sha256>, constraints, evidence) marks data with a do not train style mark, which applies at once to the node and everything derived from it. No tool action takes a mark away. version_create, import and rights_draft take two calls: dry_run is true unless the call says false, so the first call previews and writes nothing. Show the person the preview, and after a yes repeat the call with dry_run false, the confirm value and the idempotency_key of that preview. The confirm value names the environment the server resolved (never an argument), the graph, the request and the key: a request, key, graph or environment that differs has another confirm and is refused before anything is sent. Where the client can ask, the tool also asks the person. import and rights_draft have no pin to a commit on the server: their previews say so in data.unpinned, and the write is not tied to the state of the dataset at the preview (an import replaces an item that a person saved in between). Tell the person this when it matters. No action makes or signs a grant: widening rights is for an admin in the console, and a hosted environment cannot prove an admin yet. Delete with lbb_datasets_delete. These actions need the server's examples setting on for the environment, and a server with the capabilities dataset_versions_v1 and dataset_rights_v1 (versions and rights), dataset_versions_pin_v1 (version_create), examples_import_v1 (import) and file_upload_url_v1 (upload).`;
 
 const DELETE_DESCRIPTION = (approval: string) =>
   `Delete a dataset of labelled items by id. The dataset leaves the list; its facts stay in the graph's history until the graph is deleted. The server reads the dataset first, so the question names it and its item count. ${approval}`;
@@ -187,12 +191,43 @@ export function registerExamplesTools(
           .string()
           .optional()
           .describe(
-            "dataset, items, item, queue, profile: the dataset's id (ds_…) or exact name.",
+            "dataset, items, item, queue, profile, measurements, export, versions, version, policy_check: the dataset's id (ds_…) or exact name.",
           ),
         item: z
           .string()
           .optional()
-          .describe("item: the item's key or id (ex_…)."),
+          .describe("item, policy_check: the item's key or id (ex_…)."),
+        version: z
+          .string()
+          .optional()
+          .describe(
+            "version, policy_check: a dataset version's id (rel_ and 24 hex characters) or its exact name.",
+          ),
+        rights_action: z
+          .enum(RIGHTS_ACTIONS)
+          .optional()
+          .describe(
+            "policy_check: the use to check: label, evaluate, train, send_to_processor, distribute or distribute_weights.",
+          ),
+        processor: z
+          .string()
+          .optional()
+          .describe(
+            "policy_check: where the use happens, a processor id such as gpu-eu-secure.",
+          ),
+        region: z
+          .string()
+          .optional()
+          .describe("policy_check: a region, such as EU."),
+        purpose: z
+          .string()
+          .optional()
+          .describe("policy_check: the purpose of the use."),
+        date: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional()
+          .describe("policy_check: the day of the use, YYYY-MM-DD."),
         queue: z
           .enum(QUEUES)
           .optional()
@@ -223,6 +258,16 @@ export function registerExamplesTools(
           .nonnegative()
           .optional()
           .describe("item: read the item as this graph commit left it."),
+        measurement: z
+          .string()
+          .optional()
+          .describe(
+            "measurements, export: the id of a measurement of the profile (dataset lists them); optional when the profile declares one.",
+          ),
+        format: z
+          .enum(["measurements_csv"])
+          .optional()
+          .describe("export: the export format (the only one)."),
         history: z
           .boolean()
           .optional()
@@ -252,7 +297,9 @@ export function registerExamplesTools(
         cursor: z
           .string()
           .optional()
-          .describe("A list: the next_cursor of the page before."),
+          .describe(
+            "A list: the next_cursor of the page before. find: the next_cursor of the find before, to read the Files after those.",
+          ),
         limit: z
           .number()
           .int()
@@ -287,12 +334,14 @@ export function registerExamplesTools(
           .string()
           .optional()
           .describe(
-            "profile_update, items_save, review_request, adjudicate: the dataset's id (ds_…) or exact name.",
+            "profile_update, items_save, review_request, adjudicate, version_create, rights_draft, import: the dataset's id (ds_…) or exact name.",
           ),
         name: z
           .string()
           .optional()
-          .describe("datasets_create: the dataset's name."),
+          .describe(
+            "datasets_create: the dataset's name. version_create: the dataset version's name, 1 to 100 characters. upload: the File's name.",
+          ),
         template: z
           .string()
           .optional()
@@ -348,27 +397,224 @@ export function registerExamplesTools(
           .boolean()
           .optional()
           .describe("review_request: must equal the profile's raters.blind."),
+        split_rule: jsonObjectSchema
+          .optional()
+          .describe(
+            'version_create: how the items are split: {rule: "hash", by: "independence", seed, train, val, test, sticky_from?}; the three fractions add up to 1 and every item of one independence group lands in one split. Absent: each item keeps the split it has.',
+          ),
+        rights_actions: z
+          .array(z.enum(RIGHTS_ACTIONS))
+          .optional()
+          .describe(
+            "version_create: the uses the dataset version checks. A version always checks train and evaluate.",
+          ),
+        context: jsonObjectSchema
+          .optional()
+          .describe(
+            "version_create: where the checked uses happen: {processor?, region?, purpose?, date?}.",
+          ),
+        refuse_near_duplicates: z
+          .boolean()
+          .optional()
+          .describe(
+            "version_create: refuse the version when near-duplicates cross two splits.",
+          ),
+        near_duplicate_bits: z
+          .number()
+          .int()
+          .min(0)
+          .max(8)
+          .optional()
+          .describe(
+            "version_create: image fingerprints this many bits apart or fewer are near-duplicates (default 4).",
+          ),
+        near_duplicate_text: z
+          .number()
+          .min(0.5)
+          .max(1)
+          .optional()
+          .describe(
+            "version_create: texts at least this similar are near-duplicates (default 0.8).",
+          ),
+        effect: z
+          .enum(["prohibit", "permit"])
+          .optional()
+          .describe(
+            "rights_draft: prohibit (a do not train style mark, applies at once). permit is refused: a grant is made by an admin in the console.",
+          ),
+        rights_action: z
+          .enum(RIGHTS_ACTIONS)
+          .optional()
+          .describe(
+            "rights_draft: the use the mark covers: label, evaluate, train, send_to_processor, distribute or distribute_weights.",
+          ),
+        node: z
+          .string()
+          .optional()
+          .describe(
+            "rights_draft: dataset (the default) or file: and the SHA-256 of a File; everything derived from the File is covered too.",
+          ),
+        constraints: z
+          .array(
+            z.object({
+              left: z.enum(["purpose", "recipient", "spatial", "date_time"]),
+              op: z.enum(["eq", "is_any_of", "lteq"]),
+              right: z.array(z.string()).min(1),
+            }),
+          )
+          .max(8)
+          .optional()
+          .describe("rights_draft: conditions on the mark, at most 8."),
+        evidence: z
+          .string()
+          .optional()
+          .describe(
+            "rights_draft: the SHA-256 of a File of the graph that backs the mark.",
+          ),
+        bytes: z
+          .number()
+          .int()
+          .nonnegative()
+          .optional()
+          .describe("upload: the exact size of the File in bytes."),
+        sha256: z
+          .string()
+          .optional()
+          .describe(
+            "upload: the SHA-256 of the File's bytes, 64 lower-case hex characters.",
+          ),
+        media: z
+          .string()
+          .optional()
+          .describe("upload: the File's media type, such as image/png."),
+        batch: z
+          .boolean()
+          .optional()
+          .describe(
+            "upload: true for an archive (.tar or .tar.zst) that an import turns into Files and items.",
+          ),
+        source: z
+          .object({
+            kind: z.enum(IMPORT_KINDS),
+            files: z
+              .array(z.string())
+              .max(500)
+              .optional()
+              .describe(
+                "files: the SHA-256 of each File (1 to 500). coco: the Files the images are looked up in.",
+              ),
+            file: z
+              .string()
+              .optional()
+              .describe(
+                "archive, coco, jsonl: the SHA-256 of the archive, the COCO File or the JSON Lines File.",
+              ),
+            dataset: z
+              .string()
+              .optional()
+              .describe(
+                "dataset: the id or exact name of a boxes or values dataset.",
+              ),
+            offset: z
+              .number()
+              .int()
+              .nonnegative()
+              .optional()
+              .describe(
+                "archive, coco, jsonl, dataset: the first item of the source this call takes (default 0).",
+              ),
+            limit: z
+              .number()
+              .int()
+              .min(1)
+              .max(500)
+              .optional()
+              .describe(
+                "archive, coco, jsonl, dataset: the most items this call takes (default 500).",
+              ),
+          })
+          .optional()
+          .describe(
+            "import: where the items come from. The kinds query, workflow_runs and reviews are not read yet.",
+          ),
+        mapping: jsonObjectSchema
+          .optional()
+          .describe(
+            'import: how the source becomes items: {key (a source field, or {from: "file_name", strip_ext: true}), slots (slot name to a source field or "file"), labels (source label to profile label), drop_unmapped, group, independence, as: "gold"}. A source label the profile lacks is refused unless drop_unmapped is true.',
+          ),
+        dry_run: z
+          .boolean()
+          .optional()
+          .describe(
+            "version_create, import, rights_draft: true (the default) previews and writes nothing. false writes, and needs confirm.",
+          ),
+        confirm: z
+          .string()
+          .optional()
+          .describe(
+            "version_create, import, rights_draft with dry_run false: the confirm value that the preview of this exact request answered. It names the environment, graph, request and idempotency_key (and, for version_create, the pin).",
+          ),
+        expected_commit_seq: z
+          .string()
+          .regex(/^(?:0|[1-9][0-9]*)$/)
+          .max(20)
+          .optional()
+          .describe(
+            "version_create with dry_run false: the commit the preview read (its data.snapshot.as_of_commit_seq), a canonical decimal string. Repeat the preview's next arguments unchanged. The server makes the version only if the dataset is still at this commit (409 release_head_moved otherwise).",
+          ),
+        expected_graph_epoch: z
+          .string()
+          .regex(/^(?:0|[1-9][0-9]*)$/)
+          .max(20)
+          .optional()
+          .describe(
+            "version_create with dry_run false: the graph epoch the preview read (data.snapshot.graph_epoch), a canonical decimal string. A graph that was made again is 409 graph_epoch_changed.",
+          ),
+        expected_profile_rev: z
+          .string()
+          .regex(/^(?:0|[1-9][0-9]*)$/)
+          .max(10)
+          .optional()
+          .describe(
+            "version_create with dry_run false: the profile revision the preview read (data.snapshot.profile_rev), a canonical decimal string.",
+          ),
         idempotency_key: z
           .string()
           .min(1)
           .max(255)
           .optional()
           .describe(
-            "A write: your key; the same key again changes nothing. Default: one the tool makes. Always echoed.",
+            "A write: your key; the same key again changes nothing. Default: one the tool makes. Always echoed. The preview of version_create, import and rights_draft makes one and names it; the write must repeat it (the confirm value names it).",
           ),
         detail: detailSchema,
         ...graphScope,
       },
       annotations: MUTATING,
     },
-    (args) =>
-      respond(client, () =>
+    async (args, extra) => {
+      // A write that asks the person when the client can: the host holds the refusal to send back.
+      let refused: Awaited<ReturnType<ToolHost["approve"]>>;
+      const approval: WriteApproval = {
+        canAsk: () =>
+          Boolean(
+            host.server.server.getClientCapabilities()?.elicitation?.form,
+          ),
+        ask: async (message) => {
+          refused = await host.approve(extra, { message });
+          return refused === undefined;
+        },
+      };
+      const result = await respond(client, () =>
         manageAction(
           scoped(client, args.graph),
           args as ManageArgs,
           consoleScope(client, args.graph, options),
+          approval,
+          writeBinding(client, options),
         ),
-      ),
+      );
+      return refused ?? result;
+    },
   );
 
   host.register(
