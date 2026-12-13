@@ -11,7 +11,7 @@
 //   `next.detail` say so (M19).
 // - Every answer about an object has `console`, a full URL (M16).
 import { Buffer } from "node:buffer";
-import { LbbError } from "@littlebigbrain/client";
+import { LbbCapabilityError, LbbError } from "@littlebigbrain/client";
 import { ToolError } from "./tool-runtime.js";
 
 /** The cap of one tool result, as the other tools have it. */
@@ -111,6 +111,18 @@ export function errorPayload(error: unknown): ErrorPayload {
       doc_url: error.docUrl ?? null,
       status: error.status,
       ...(error.details !== undefined ? { details: error.details } : {}),
+    };
+  }
+  if (error instanceof LbbCapabilityError) {
+    // The server's /version does not list the capability: it is an older build. Nothing was read.
+    return {
+      type: "tool_error",
+      code: "capability_missing",
+      message: `This server does not advertise ${error.capability}: it is an older version than this read, so nothing was read. Retrying does not help until the server is updated. Tell the person.`,
+      param: null,
+      request_id: null,
+      doc_url: null,
+      status: null,
     };
   }
   if (error instanceof ToolError) {

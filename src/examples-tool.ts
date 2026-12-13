@@ -58,7 +58,7 @@ async function respond(
 const ARGUMENT_RULES =
   "Arguments are flat. No argument of an action is named action, graph or detail. id is a dataset's id (ds_…) or its exact name; item is an item's key or its id (ex_…). detail is compact (default: one line of JSON of about 2,000 characters, no gold geometry and no judgment id), standard (adds the selector types: polyline, point, box) or full (adds geometry, judgment ids and derived_from). A list takes limit and cursor and answers next_cursor. Every answer is {summary, data, counts, truncated, next, console}: next holds the exact arguments of the call to make next, and console is a full URL to show the user (not for guide and find). data.labels, data.policy, data.rights, data.dropped, data.excluded and data.test_only are never cut at any detail. A result over 80,000 characters is cut, long strings first, and truncated and next.detail say so. An error is {error: {type, code, message, param, request_id, doc_url, status, details?}}; details holds the reasons of a refusal. While the server's setting for datasets of labelled items is off every action answers 409 examples_not_enabled, and a server of an older version has no routes for these datasets and answers 404 not_found; both answers say in plain words that nothing was read or written, and retrying does not help: tell the person.";
 
-const READ_DESCRIPTION = `Read datasets of labelled items: small sets of named slots (an image, a page, a text, a pair of answers) with labels on them, under a task profile that names the labels, the raters and the tasks. People label the items in the console; an agent reads progress and saves items. The writes are in lbb_datasets_manage, deletes in lbb_datasets_delete. The kinds values and boxes are read in lbb_evals. ${ARGUMENT_RULES} Start with guide: the loop in six lines and the next call. find lists candidate sources (Files by type, box and values datasets) with a rights hint. datasets lists the graph's datasets (datasets of labelled items, and datasets of the kinds boxes and values, read only), dataset reads one: profile summary, the whole label list, tasks, raters, the queues, agreement per judged answer and a rights summary. items lists a dataset's items (status, split, label, queue todo, disagree, proposals, uncertain or audit, resolved): ids, keys, status, annotation counts; a split is the one set on the live item. item reads one item: slots (Files as names and sizes), annotations and judgments by detail, the adjudication and its rev; as_of_commit_seq reads it as that commit left it; history true lists the commits that changed it, newest first. queue gives the count of a queue, its first items and the label-page link. profile reads the profile; full adds the whole JSON.`;
+const READ_DESCRIPTION = `Read datasets of labelled items: small sets of named slots (an image, a page, a text, a pair of answers) with labels on them, under a task profile that names the labels, the raters and the tasks. People label the items in the console; an agent reads progress and saves items. The writes are in lbb_datasets_manage, deletes in lbb_datasets_delete. The kinds values and boxes are read in lbb_evals. ${ARGUMENT_RULES} Start with guide: the loop in six lines and the next call. find lists candidate sources (Files by type, box and values datasets) with a rights hint. It reads at most 600 Files a call, and its counts are for those Files: while data.more_files is true, call find again with cursor set to data.next_cursor (next holds that call) and add the counts up; the datasets are in the first answer only. datasets lists the graph's datasets (datasets of labelled items, and datasets of the kinds boxes and values, read only), dataset reads one: profile summary, the whole label list, tasks, raters, the queues, agreement per judged answer and a rights summary. items lists a dataset's items (status, split, label, queue todo, disagree, proposals, uncertain or audit, resolved): ids, keys, status, annotation counts; a split is the one set on the live item. item reads one item: slots (Files as names and sizes), annotations and judgments by detail, the adjudication and its rev; as_of_commit_seq reads it as that commit left it; history true lists the commits that changed it, newest first. queue gives the count of a queue, its first items and the label-page link. profile reads the profile; full adds the whole JSON. measurements sums one measurement of the profile (dataset lists the ids in data.measurements) over the completed gold of the live dataset: count, length, area or the sum of a property, in groups by the keys the profile names. Each group has its value, items and annotations. The unit is the profile's calibration unit; a profile without one measures in px and px2, and px is never added to a real unit. Items that are not done are never measured. data.account counts every item and gold shape left out (no calibration, an open save, a scale that cannot be applied), and data.complete is false when any was: never give a total as complete when it is not. Every page is read at one commit (commit_seq): follow next. A sum over values in two units is refused (measurement_units_mixed). export with format measurements_csv answers the groups as CSV text in data.csv when they fit one answer; when they do not, it says so and sends nothing cut. Every text cell of the CSV is guarded against formula injection. A server of an older version answers capability_missing and nothing is read.`;
 
 const MANAGE_DESCRIPTION = `Write datasets of labelled items: make a dataset, change its profile, save items, ask people to label, settle disagreements. The reads are in lbb_datasets. ${ARGUMENT_RULES} datasets_create makes a dataset from template (a template name, for example vision.measure or pref.pairs) or profile (a task profile of at most 64 labels), with origin (where the data came from: ${ORIGINS.join(", ")}; default upload), and answers the dataset and its label-page link. profile_update replaces the profile against expected_rev (the profile revision you read; another value is 409 example_rev_mismatch); a label keeps its code by name, and a change that would invalidate saved annotations is 409 profile_in_use with counts. items_save saves 1 to ${ITEMS_PER_SAVE} items in one commit; each item is its whole state (an annotation it leaves out is removed), holds in properties the properties of the item itself that the profile declares on the item, and takes expected_rev, the rev you read, so a change by a person in the console is not overwritten (409 example_rev_mismatch). Every annotation you write is tagged via mcp; an agent write on an item in test or holdout is refused (example_invalid, agent_write_on_held_out); a refusal lists every reason in details and writes nothing. People confirm what becomes truth: do not treat your own labels as gold without a person. review_request (id, queue, raters, blind) answers one console link per rater; blind follows the profile. adjudicate (id, item, optionally pick = judgment ids, read with item detail=full) runs the dataset's rule now, or settles the undecided annotations with an owner pick. Writes send an idempotency key (yours in idempotency_key, or one the tool makes) and echo it; the same key again changes nothing. Widening rights is for an admin in the console; a prohibition (do not train) will apply at once. Delete with lbb_datasets_delete.`;
 
@@ -187,7 +187,7 @@ export function registerExamplesTools(
           .string()
           .optional()
           .describe(
-            "dataset, items, item, queue, profile: the dataset's id (ds_…) or exact name.",
+            "dataset, items, item, queue, profile, measurements, export: the dataset's id (ds_…) or exact name.",
           ),
         item: z
           .string()
@@ -223,6 +223,16 @@ export function registerExamplesTools(
           .nonnegative()
           .optional()
           .describe("item: read the item as this graph commit left it."),
+        measurement: z
+          .string()
+          .optional()
+          .describe(
+            "measurements, export: the id of a measurement of the profile (dataset lists them); optional when the profile declares one.",
+          ),
+        format: z
+          .enum(["measurements_csv"])
+          .optional()
+          .describe("export: the export format (the only one)."),
         history: z
           .boolean()
           .optional()
@@ -252,7 +262,9 @@ export function registerExamplesTools(
         cursor: z
           .string()
           .optional()
-          .describe("A list: the next_cursor of the page before."),
+          .describe(
+            "A list: the next_cursor of the page before. find: the next_cursor of the find before, to read the Files after those.",
+          ),
         limit: z
           .number()
           .int()
