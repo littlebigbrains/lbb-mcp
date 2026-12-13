@@ -395,6 +395,14 @@ export interface ExamplesDouble {
   noRoutes: boolean;
   /** The next answer of a route, instead of the double's own: [method path] -> error. */
   refuse: Map<string, { status: number; error: Json }>;
+  /** The capabilities `GET /version` lists; a server of an older version (`noRoutes`) lists none. */
+  capabilities: string[];
+  /**
+   * The measurements a test sets, by `<dataset id>:<measurement id>`: the whole answer of the
+   * route without its paging fields. The double pages `groups` by `limit` and `cursor` (`m1.<offset>`)
+   * and answers the `csv` the test set for `format=measurements_csv`, unchanged.
+   */
+  measurements: Map<string, Json>;
   commit: number;
 }
 
@@ -405,6 +413,8 @@ export function examplesDouble(): ExamplesDouble {
     enabled: true,
     noRoutes: false,
     refuse: new Map(),
+    capabilities: ["evals_measurements_v1"],
+    measurements: new Map(),
     commit: 40,
     fetch: async () => {
       throw new Error("replaced below");
@@ -525,8 +535,17 @@ export function examplesDouble(): ExamplesDouble {
       double.refuse.delete(`${method} ${url.pathname}`);
       return answer(forced.status, { error: forced.error });
     }
+    if (method === "GET" && url.pathname === "/version")
+      return answer(200, {
+        version: "2026-10-27",
+        capabilities: double.noRoutes ? [] : double.capabilities,
+        git_commit: "test",
+        built_at: "test",
+        persisted_format: "test",
+      });
     const examplesRoute =
       url.pathname.startsWith("/v1/evals/examples") ||
+      url.pathname === "/v1/evals/measurements" ||
       url.pathname === "/v1/evals/datasets/profile" ||
       url.pathname === "/v1/evals/datasets/report";
     if (examplesRoute && double.noRoutes)
@@ -956,6 +975,51 @@ export function examplesDouble(): ExamplesDouble {
         id: exampleId(ds.record.id, body.example),
         ...(double.commit ? { commit_seq: double.commit } : {}),
         adjudication,
+      });
+    }
+    if (method === "GET" && url.pathname === "/v1/evals/measurements") {
+      const ds = datasetOf(query.dataset);
+      if (!ds) return error(404, "not_found", "no such dataset");
+      const declared = (ds.record.profile?.measurements ?? []) as Json[];
+      const id =
+        query.measurement ??
+        (declared.length === 1 ? declared[0]!.id : undefined);
+      if (!id)
+        return error(
+          400,
+          "invalid_request",
+          `the profile declares ${declared.length} measurements (${declared.map((m) => m.id).join(", ")}): name one with \`measurement\``,
+          { param: "measurement" },
+        );
+      const found = double.measurements.get(`${ds.record.id}:${id}`);
+      if (!found)
+        return error(
+          400,
+          "invalid_request",
+          `the profile has no measurement ${JSON.stringify(id)}`,
+          { param: "measurement" },
+        );
+      if (found.refuse)
+        return error(400, found.refuse.code, found.refuse.message, {
+          param: "measurement",
+        });
+      const csv = query.format === "measurements_csv";
+      const all = found.groups as Json[];
+      const offset = query.cursor
+        ? Number(query.cursor.replace(/^m1\./, ""))
+        : 0;
+      const groups = csv
+        ? []
+        : all.slice(offset, offset + Number(query.limit ?? 500));
+      const end = offset + groups.length;
+      const more = !csv && end < all.length;
+      // The export is the text a test sets in `csv`, as the server made it: the double makes none.
+      return answer(200, {
+        ...found,
+        groups,
+        has_more: more,
+        ...(more ? { next_cursor: `m1.${end}` } : {}),
+        ...(csv ? { csv: found.csv } : {}),
       });
     }
     return error(

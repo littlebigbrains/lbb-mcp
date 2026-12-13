@@ -4,6 +4,43 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- Six read actions that compare models, in `lbb_evals` (none writes, none needs a GPU or a balance; they call
+  `client.evals.modelTable`, `modelDiff`, `modelEffects`, `modelSeeds`, `modelProgress` and `modelBest`, the routes
+  `GET /v1/evals/models/{table,diff,effects,seeds,progress,best}`). `models` lists one row for each model (trained
+  models and models that ran outside LBB) with one column for each test: filters `model_source` (`trained` or
+  `external`), `status`, `method`, `base_family`, `tag`, `has_decision` (`keep`, `drop`, `park` or `none`), `group`,
+  `used` (a dataset or dataset version the model trained on), `created_from`, `created_to` and `with_param`
+  (`key=value`); `baseline` (a model, by id or name) adds each cell's difference to the baseline's cell on the same
+  column; `column` (a key, or at most 50 keys separated by commas) or `column_count` and `result_kind` choose the
+  columns; `group_by`, `sort`, `limit` and `cursor`. `model_diff` (`model` and `baseline`, each by id or name) lists the
+  factor families that differ and each column both models have a result on with its difference, model minus baseline.
+  `effects` (`column`, or `metric`, `label`, `test` and `result_kind`; `family`; `limit`) lists pairs of models that
+  differ in one factor. `seeds` (`model` and the column selector) shows the seed group of a model and its noise bands.
+  `progress` (the selector must name one column; `color_by`) shows one column over time. `best` (the selector) shows the
+  best model of each column, the models tied with it, and the models with no interval to it (`unresolved`). The
+  argument for the kind of a result is `result_kind` (`scored` or `reported`): `kind` keeps its meaning for
+  `datasets_create`. Every answer lists `scored` results (LBB computed them from the predictions of a model) and
+  `reported` results (a caller stated them) apart (`cells.scored` and `cells.reported`, `results.scored` and
+  `results.reported`, `best.scored` and `best.reported`), and a difference never joins the two. The answers keep each
+  difference as the server sent it (`interval`, `interval_missing`, `verdict`, `band`, `warnings`): the tool computes no
+  difference, no interval and no verdict. `scan` comes back whole, and the summary names the scan in a sentence: with
+  `scan.complete` false it starts with `SCAN NOT COMPLETE`, names the bounds and says the figures are those of the part
+  that was read. The `detail` level shows 5, 20 or 100 rows a page and counts what it leaves out (`data.omitted`,
+  `truncated`, and the sentence in the summary); a page of rows is never cut by it: `next` holds the call with the
+  server's `cursor` and the same filters. A page over the output cap is asked again with the rows that fit. A filter an
+  action does not take is refused (`invalid_request`) and nothing is sent. The actions check the capability
+  `model_comparison_reads_v1` of `GET /version`: a server without it answers `model_comparison_unavailable`, and a
+  `@littlebigbrain/client` without the six calls answers `client_too_old`. An answer is one line of JSON.
+- `lbb_datasets` has the actions `measurements` and `export`. `measurements` (`id`, `measurement`, `cursor`, `limit`)
+  reads one page of one measurement of the profile (`dataset` lists the ids in `data.measurements`) over the completed
+  gold of the live dataset, at one commit: groups with their `value`, `items` and `annotations`, the `unit` (`px` when
+  the profile has no calibration unit, never added to a real unit), and `data.account` with every item and gold shape
+  that was left out. `data.complete` is false when any was, and the summary says so. `export` with `format`
+  `measurements_csv` answers the same groups as CSV text in `data.csv`, every text cell guarded against formula
+  injection; a CSV too large for one answer is not cut: the answer says so and points at `measurements`. A server
+  whose `/version` lacks the capability `evals_measurements_v1` answers the tool error `capability_missing` and nothing
+  is read. A sum over values in two units is 400 `measurement_units_mixed`. No action takes a version.
+
 ## 0.22.0 (2026-12-12)
 
 - Numbers an agent states of a model, and a backfill of models: `lbb_evals_manage` has `model_results` and

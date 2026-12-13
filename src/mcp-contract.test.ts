@@ -278,6 +278,18 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
     "box_run_cancel",
   ])
     assert.ok(evalWrites.includes(action), action);
+  // The comparison of models is read only: the six actions are in lbb_evals and none is a write.
+  for (const action of [
+    "models",
+    "model_diff",
+    "effects",
+    "seeds",
+    "progress",
+    "best",
+  ]) {
+    assert.ok(evalReads.includes(action), action);
+    assert.ok(!evalWrites.includes(action), action);
+  }
   // A model that ran outside LBB: the record is written in lbb_evals_manage and read with model_get and run_models.
   for (const action of [
     "model_start",
@@ -484,7 +496,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "81cf457422c499241160e4856b5bfd9455dc802fb9816811df9a9b508c6d6c1c",
+    "650bfedefe1a56cf6523899d24fc17f09a0d1acbe4d15756d40c93a47f66b21e",
   );
   await client.close();
 });
