@@ -4,8 +4,12 @@
 // the server's error with its reasons, or a tool error (`invalid_request`).
 //
 // Only actions with a server route are in the tool. Actions of a later version
-// (dataset versions, rights checks, measurements, estimates, models, experiments,
-// lineage, export) are added when their routes exist.
+// (estimates, models, experiments, lineage) are added when their routes exist.
+// `measurements` and `export` (format `measurements_csv`) read
+// `GET /v1/evals/measurements`, behind the server capability
+// `evals_measurements_v1` (the SDK checks it, so a 404 is never read as no data);
+// they read the live dataset only. The dataset version and rights reads are in
+// `examples-versions.ts`.
 import {
   LbbError,
   type EvalAnyDatasetList,
@@ -13,6 +17,8 @@ import {
   type EvalExampleSplit,
   type EvalExampleStatus,
   type EvalExamplesDataset,
+  type EvalMeasurements,
+  type EvalMeasurementsAccount,
   type LbbClient,
 } from "@littlebigbrain/client";
 import {
@@ -27,6 +33,12 @@ import {
   pageSize,
   type Detail,
 } from "./examples-answer.js";
+import {
+  policyCheckAction,
+  versionAction,
+  versionsAction,
+  type VersionReadArgs,
+} from "./examples-versions.js";
 import {
   agreementView,
   countsView,
@@ -50,6 +62,11 @@ export const READ_ACTIONS = [
   "item",
   "queue",
   "profile",
+  "measurements",
+  "export",
+  "versions",
+  "version",
+  "policy_check",
 ] as const;
 export type ReadAction = (typeof READ_ACTIONS)[number];
 
@@ -62,7 +79,7 @@ export const QUEUES = [
   "audit",
 ] as const;
 
-export interface ReadArgs {
+export interface ReadArgs extends VersionReadArgs {
   action: ReadAction;
   id?: string;
   item?: string;
@@ -72,6 +89,8 @@ export interface ReadArgs {
   label?: string;
   resolved?: boolean;
   as_of_commit_seq?: number;
+  measurement?: string;
+  format?: "measurements_csv";
   history?: boolean;
   rev?: number;
   query?: string;
@@ -160,10 +179,10 @@ function keep(args: ReadArgs, detail: Detail): Record<string, unknown> {
 
 const LOOP = [
   "1 Find data: find {media?}. Each source has a rights hint.",
-  "2 Bring it in: items_save takes up to 50 items a call.",
+  "2 Bring it in: upload then import (preview first), or items_save for up to 50 items a call.",
   "3 Make the dataset: lbb_datasets_manage datasets_create {name, template or profile, origin}.",
   "4 Label: people label in the console (review_request answers a link per rater).",
-  "5 Check progress: dataset, queue {queue}, items {queue}, item {item}.",
+  "5 Check progress: dataset, queue {queue}, items {queue}, item {item}. Freeze with version_create (preview first), read with versions and version, check rights with policy_check.",
   "6 Disagreements: items {queue: disagree}, then lbb_datasets_manage adjudicate {pick}.",
 ];
 
@@ -194,15 +213,28 @@ async function guide(ctx: ReadContext): Promise<Answer> {
 
 // ---- find -----------------------------------------------------------------------
 
-/** Files a `find` reads: pages of 1,000, at most 3. */
+/**
+ * Files a `find` reads in one call: pages of 200, at most 3 (600 records). The store reads one
+ * object for each File, so a page costs about as many reads as it has Files.
+ */
+const FIND_FILE_PAGE = 200;
 const FIND_FILE_PAGES = 3;
+/** A `find` starts no page once it has run this long (ms); the page in flight still ends. */
+const FIND_FILE_BUDGET_MS = 15_000;
 
 async function find(ctx: ReadContext): Promise<Answer> {
   const { target, args } = ctx;
   const kinds = args.kinds?.length ? args.kinds : ["files", "dataset"];
+  // A cursor continues the Files of an earlier answer: the datasets were in that answer.
+  if (args.cursor && !kinds.includes("files"))
+    throw new BadArgument(
+      "cursor continues a find over Files, and kinds has no files",
+      "cursor",
+    );
   const sources: Record<string, unknown>[] = [];
   let scanned = 0;
   let more = false;
+  let after: string | undefined = args.cursor;
   if (kinds.includes("files")) {
     const byType = new Map<
       string,
@@ -212,10 +244,12 @@ async function find(ctx: ReadContext): Promise<Answer> {
         sample: { name: string; sha256: string }[];
       }
     >();
-    let after: string | undefined;
+    const started = Date.now();
     for (let pages = 0; pages < FIND_FILE_PAGES; pages += 1) {
+      // The first page always runs, so a jump of the clock cannot make a call read nothing.
+      if (pages > 0 && Date.now() - started >= FIND_FILE_BUDGET_MS) break;
       const page = await target.files.list({
-        limit: 1000,
+        limit: FIND_FILE_PAGE,
         after,
         ...(args.query ? { name: args.query } : {}),
       });
@@ -230,11 +264,10 @@ async function find(ctx: ReadContext): Promise<Answer> {
           entry.sample.push({ name: file.name, sha256: file.sha256 });
         byType.set(type, entry);
       }
-      after = page.next ?? undefined;
+      after = page.next || undefined;
       if (!after) break;
-      more = true;
     }
-    more = more && after !== undefined;
+    more = after !== undefined;
     for (const [media, entry] of [...byType.entries()].sort(
       (a, b) => b[1].count - a[1].count,
     )) {
@@ -249,7 +282,7 @@ async function find(ctx: ReadContext): Promise<Answer> {
       });
     }
   }
-  if (kinds.includes("dataset")) {
+  if (kinds.includes("dataset") && !args.cursor) {
     const page = (await target.evals.datasets.list({
       limit: 50,
     })) as EvalAnyDatasetList;
@@ -272,17 +305,21 @@ async function find(ctx: ReadContext): Promise<Answer> {
     }
   }
   return {
-    summary: `${sources.length} candidate source${sources.length === 1 ? "" : "s"}${args.media ? ` for ${args.media}` : ""}; ${scanned} files read${more ? " (more exist: narrow with query or media)" : ""}.`,
+    summary: `${sources.length} candidate source${sources.length === 1 ? "" : "s"}${args.media ? ` for ${args.media}` : ""}; ${scanned} files read in this call${more ? ". More files follow: the counts are for the files of this call only; continue with find and the cursor data.next_cursor, and add the counts up" : ""}.`,
     data: {
       sources: ctx.detail === "compact" ? sources.slice(0, 5) : sources,
       scanned_files: scanned,
-      ...(more ? { more_files: true } : {}),
+      ...(more ? { more_files: true, next_cursor: after } : {}),
       not_searched: ["workflow_runs", "reviews", "catalog"],
     },
     counts: { sources: sources.length },
+    // A compact answer that cut sources is asked again at standard first (it keeps the cursor of
+    // this call); the answer that cuts nothing then points at the files after these.
     ...(ctx.detail === "compact" && sources.length > 5
       ? { next: call("find", { ...args, detail: "standard" }) }
-      : {}),
+      : more
+        ? { next: call("find", { ...args, cursor: after }) }
+        : {}),
   };
 }
 
@@ -361,6 +398,15 @@ async function dataset(ctx: ReadContext): Promise<Answer> {
       profile: profileSummary(profile, report.profile_rev, detail),
       labels: labelRows(report.labels, detail),
       raters,
+      ...((profile.measurements ?? []).length > 0
+        ? {
+            measurements: (profile.measurements ?? []).map((m) => ({
+              id: m.id,
+              quantity: m.quantity,
+              ...(m.group_by?.length ? { group_by: m.group_by } : {}),
+            })),
+          }
+        : {}),
       items: counts,
       queues: queuesView(report.queues),
       agreement: agreementView(report.agreement, detail),
@@ -600,6 +646,167 @@ async function profile(ctx: ReadContext): Promise<Answer> {
   };
 }
 
+// ---- measurements and their export -------------------------------------------------
+
+/** Groups a page of a measurement shows at each detail. */
+const MEASUREMENT_PAGE = { compact: 15, standard: 100, full: 500 } as const;
+/** Items of `left_out` a compact answer names. */
+const LEFT_OUT_COMPACT = 3;
+/** The most characters of a CSV one answer carries: more is not cut, it is not sent. */
+const CSV_INLINE_JSON_CHARS = 60_000;
+
+/** The account of a measurement read, in the words of the tool: items, not examples. */
+function accountView(account: EvalMeasurementsAccount, detail: Detail) {
+  const shown =
+    detail === "compact"
+      ? account.left_out.slice(0, LEFT_OUT_COMPACT)
+      : account.left_out;
+  return {
+    items: account.examples,
+    measured: account.measured,
+    not_done: account.not_done,
+    open_save: account.saving,
+    invalid: account.invalid,
+    uncalibrated_shapes: account.uncalibrated,
+    uncalibrated_items: account.uncalibrated_examples,
+    left_out: shown.map((left) => ({
+      item: left.example,
+      reason: left.reason,
+    })),
+    ...(shown.length < account.left_out.length
+      ? { left_out_more: account.left_out.length - shown.length }
+      : {}),
+  };
+}
+
+/** What a measurement left out, in one sentence a person can read; empty when nothing. */
+function leftOutText(account: EvalMeasurementsAccount): string {
+  const parts: string[] = [];
+  const plural = (n: number, word: string) =>
+    `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (account.uncalibrated > 0)
+    parts.push(
+      `${plural(account.uncalibrated, "gold shape")} in ${plural(account.uncalibrated_examples, "item")} ha${account.uncalibrated === 1 ? "s" : "ve"} no calibration and ${account.uncalibrated === 1 ? "is" : "are"} not in the sums`,
+    );
+  if (account.saving > 0)
+    parts.push(`${plural(account.saving, "item")} with an open save`);
+  if (account.invalid > 0)
+    parts.push(
+      `${plural(account.invalid, "item")} with a scale that cannot be applied or facts that cannot be read`,
+    );
+  return parts.join("; ");
+}
+
+function groupRows(groups: EvalMeasurements["groups"]) {
+  return groups.map((group) => ({
+    key: group.key,
+    value: group.value,
+    items: group.examples,
+    annotations: group.annotations,
+  }));
+}
+
+function notDoneTotal(account: EvalMeasurementsAccount): number {
+  return Object.values(account.not_done).reduce((sum, n) => sum + n, 0);
+}
+
+async function measurements(ctx: ReadContext): Promise<Answer> {
+  const { target, args, detail } = ctx;
+  const id = await resolveDataset(target, args.id);
+  const links = consoleLinks(ctx.scope);
+  const limit = pageSize(detail, args.limit, MEASUREMENT_PAGE);
+  const page = await target.evals.examples.measurements(id, {
+    measurement: args.measurement,
+    limit,
+    cursor: args.cursor,
+  });
+  const left = leftOutText(page.account);
+  const notDone = notDoneTotal(page.account);
+  const unit = page.unit ?? "items counted";
+  return {
+    summary: `${page.measurement} (${page.quantity}, ${unit}): ${page.groups.length} of ${page.total_groups} group${page.total_groups === 1 ? "" : "s"}. ${page.complete ? "Complete: every done item and gold shape is in." : `NOT complete: ${left}.`} ${notDone} item${notDone === 1 ? "" : "s"} not done ${notDone === 1 ? "is" : "are"} never measured. Read at commit ${page.commit_seq}.`,
+    data: {
+      dataset: id,
+      measurement: page.measurement,
+      quantity: page.quantity,
+      group_by: page.group_by,
+      ...(page.labels.length > 0 ? { labels: page.labels } : {}),
+      ...(page.unit ? { unit: page.unit } : {}),
+      scaled: page.scaled,
+      complete: page.complete,
+      commit_seq: page.commit_seq,
+      account: accountView(page.account, detail),
+      groups: groupRows(page.groups),
+      has_more: page.has_more,
+      ...(page.next_cursor ? { next_cursor: page.next_cursor } : {}),
+    },
+    counts: { returned: page.groups.length, groups: page.total_groups },
+    next:
+      page.has_more && page.next_cursor
+        ? call("measurements", {
+            id,
+            measurement: page.measurement,
+            cursor: page.next_cursor,
+            limit: args.limit,
+            ...keep(args, detail),
+          })
+        : undefined,
+    console: links.dataset(id),
+  };
+}
+
+async function exportMeasurements(ctx: ReadContext): Promise<Answer> {
+  const { target, args, detail } = ctx;
+  if (args.format !== "measurements_csv")
+    throw new BadArgument(
+      "format is required: measurements_csv, the only export",
+      "format",
+    );
+  for (const name of ["cursor", "limit"] as const)
+    if (args[name] !== undefined)
+      throw new BadArgument(
+        `an export holds every group: it takes no ${name}`,
+        name,
+      );
+  const id = await resolveDataset(target, args.id);
+  const links = consoleLinks(ctx.scope);
+  const exported = await target.evals.examples.measurementsCsv(id, {
+    measurement: args.measurement,
+  });
+  const csv = exported.csv;
+  const left = leftOutText(exported.account);
+  const state = exported.complete
+    ? "complete"
+    : `NOT complete (${left}); the last column of every row says false`;
+  const inline = JSON.stringify(csv).length <= CSV_INLINE_JSON_CHARS;
+  const base = {
+    dataset: id,
+    measurement: exported.measurement,
+    format: "measurements_csv",
+    rows: exported.total_groups,
+    characters: csv.length,
+    ...(exported.unit ? { unit: exported.unit } : {}),
+    complete: exported.complete,
+    commit_seq: exported.commit_seq,
+    account: accountView(exported.account, detail),
+  };
+  return {
+    summary: inline
+      ? `CSV of ${exported.measurement}: ${exported.total_groups} row${exported.total_groups === 1 ? "" : "s"}, ${state}. Every text cell is guarded against formula injection. Read at commit ${exported.commit_seq}.`
+      : `The CSV of ${exported.measurement} has ${exported.total_groups} rows and ${csv.length} characters: too large for one answer, so it is not sent (a cut CSV would be a wrong one). Read the groups with measurements, page by page, or export it with the SDK or from the console. ${state}.`,
+    data: inline ? { ...base, csv } : base,
+    counts: { rows: exported.total_groups },
+    next: inline
+      ? undefined
+      : call("measurements", {
+          id,
+          measurement: exported.measurement,
+          ...keep(args, detail),
+        }),
+    console: links.dataset(id),
+  };
+}
+
 /** Run one read action. */
 export async function readAction(
   client: LbbClient,
@@ -629,5 +836,15 @@ export async function readAction(
       return queue(ctx);
     case "profile":
       return profile(ctx);
+    case "measurements":
+      return measurements(ctx);
+    case "export":
+      return exportMeasurements(ctx);
+    case "versions":
+      return versionsAction(ctx);
+    case "version":
+      return versionAction(ctx);
+    case "policy_check":
+      return policyCheckAction(ctx);
   }
 }

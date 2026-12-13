@@ -56,7 +56,27 @@ export interface McpToolCallEvent {
   request_id: string | number;
 }
 
+/**
+ * The environment a server resolved, as the host verified it. A confirmation of a dataset write
+ * (version_create, import, rights_draft) names it, so a confirm value made for one environment
+ * is refused in another, even when the slug, the graph name and the graph epoch are the same.
+ * It is never read from a tool argument. The host that cannot name an account (a server you run
+ * yourself) leaves it out: the tools then use the client's own endpoint and environment.
+ */
+export interface McpConfirmScope {
+  /** The account the host verified (hosted). */
+  account?: string;
+  /** The stable id of the environment (hosted: the stack id). Prefer it to the slug. */
+  environmentId?: string;
+  /** The environment's slug as the host resolved it. */
+  environment?: string;
+  /** The endpoint the tools send to: scheme, host, port and path, no credentials. */
+  endpoint: string;
+}
+
 export interface LbbServerOptions {
+  /** The environment this server resolved: see {@link McpConfirmScope}. Default: the client's endpoint and environment. */
+  confirmScope?: McpConfirmScope;
   /**
    * A destructive call when the client cannot ask the person (no MCP form
    * elicitation): "refuse" returns approval_required and sends nothing;

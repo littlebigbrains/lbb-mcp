@@ -3,6 +3,7 @@ export { buildLbbServer } from "./server.js";
 export type {
   LbbServerOptions,
   McpApprovalDecision,
+  McpConfirmScope,
   McpQueryStage,
   McpQueryStageEvent,
   McpToolCallEvent,
