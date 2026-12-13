@@ -34,13 +34,19 @@ export async function connect(
   options?: LbbServerOptions,
   elicit?: Elicit,
   elicitation: Record<string, object> = {},
-  clientOptions: { maxRetries?: number } = {},
+  clientOptions: {
+    maxRetries?: number;
+    baseUrl?: string;
+    graph?: string;
+    environment?: string;
+    apiKey?: string;
+  } = {},
 ): Promise<Client> {
   const lbb = new LbbClient({
-    ...clientOptions,
     baseUrl: "http://h",
     apiKey: "k",
     graph: "g",
+    ...clientOptions,
     fetch,
     retryDelayMs: 0,
   });

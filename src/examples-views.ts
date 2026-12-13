@@ -47,6 +47,8 @@ export interface ProfileJson {
     judges_count?: boolean;
   };
   independence?: string;
+  /** The measurements the profile declares (`measurements` reads them). */
+  measurements?: { id: string; quantity: string; group_by?: string[] }[];
   tasks?: {
     id: string;
     projection?: string;

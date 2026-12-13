@@ -23,6 +23,21 @@ import {
   resolveDataset,
 } from "./examples-read.js";
 import {
+  type WriteApproval,
+  type WriteBinding,
+  NO_APPROVAL,
+} from "./examples-confirm.js";
+import {
+  importAction,
+  uploadAction,
+  type IntakeArgs,
+} from "./examples-intake.js";
+import {
+  rightsDraftAction,
+  versionCreateAction,
+  type VersionWriteArgs,
+} from "./examples-versions.js";
+import {
   adjudicationView,
   labelRows,
   profileOf,
@@ -37,6 +52,10 @@ export const MANAGE_ACTIONS = [
   "items_save",
   "review_request",
   "adjudicate",
+  "version_create",
+  "rights_draft",
+  "upload",
+  "import",
 ] as const;
 export type ManageAction = (typeof MANAGE_ACTIONS)[number];
 
@@ -53,7 +72,7 @@ export const ORIGINS = [
 /** Items one `items_save` call holds at most, as the route has it. */
 export const ITEMS_PER_SAVE = 50;
 
-export interface ManageArgs {
+export interface ManageArgs extends VersionWriteArgs, IntakeArgs {
   action: ManageAction;
   id?: string;
   name?: string;
@@ -338,6 +357,8 @@ export async function manageAction(
   client: LbbClient,
   args: ManageArgs,
   scope: ConsoleScope,
+  approval: WriteApproval = NO_APPROVAL,
+  binding: WriteBinding = { scope: undefined },
 ): Promise<Answer> {
   const ctx: ManageContext = {
     target: client,
@@ -356,5 +377,13 @@ export async function manageAction(
       return reviewRequest(ctx);
     case "adjudicate":
       return adjudicate(ctx);
+    case "version_create":
+      return versionCreateAction({ ...ctx, approval, binding });
+    case "rights_draft":
+      return rightsDraftAction({ ...ctx, approval, binding });
+    case "upload":
+      return uploadAction({ ...ctx, approval, binding });
+    case "import":
+      return importAction({ ...ctx, approval, binding });
   }
 }
