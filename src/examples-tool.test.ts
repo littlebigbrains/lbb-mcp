@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import {
@@ -7,6 +7,7 @@ import {
   PLAN_PROFILE,
   SHELF,
   examplesDouble,
+  type DoubleFile,
   type ExamplesDouble,
 } from "./examples-double.js";
 import {
@@ -100,6 +101,11 @@ test("the three tools are registered with titles, annotations and flat actions",
       "item",
       "queue",
       "profile",
+      "measurements",
+      "export",
+      "versions",
+      "version",
+      "policy_check",
     ]);
     assert.deepEqual(schema("lbb_datasets_manage").properties.action?.enum, [
       "datasets_create",
@@ -107,28 +113,20 @@ test("the three tools are registered with titles, annotations and flat actions",
       "items_save",
       "review_request",
       "adjudicate",
+      "version_create",
+      "rights_draft",
+      "upload",
+      "import",
     ]);
     // Only actions with a server route are in the tools: no stub answers not_available.
-    for (const stub of [
-      "release",
-      "render",
-      "rights_action",
-      "processor",
-      "purpose",
-      "measurement",
-    ])
+    for (const stub of ["release", "render"])
       assert.ok(!(stub in schema("lbb_datasets").properties), stub);
+    // The measurement and the export format are arguments of the read tool, which has the route.
+    for (const argument of ["measurement", "format"])
+      assert.ok(argument in schema("lbb_datasets").properties, argument);
     for (const stub of [
-      "source",
-      "mapping",
-      "dry_run",
-      "bytes",
-      "sha256",
-      "batch",
-      "split_rule",
       "grant",
       "prohibit",
-      "evidence",
       "experiment",
       "arm",
       "prediction",
@@ -171,7 +169,6 @@ test("the three tools are registered with titles, annotations and flat actions",
       "train_estimate",
       "propose_estimate",
       "lineage",
-      "export",
       "models",
     ])
       assert.ok(
@@ -719,7 +716,6 @@ test("an action with no server route is refused by the schema and sends nothing"
       ["lbb_datasets", { action: "releases", id: PLANS }],
       ["lbb_datasets", { action: "release", id: PLANS }],
       ["lbb_datasets", { action: "policy_check", rights_action: "train" }],
-      ["lbb_datasets", { action: "measurements", id: PLANS }],
       ["lbb_datasets_manage", { action: "upload", id: PLANS }],
       ["lbb_datasets_manage", { action: "import", id: PLANS }],
       ["lbb_datasets_manage", { action: "propose", id: PLANS }],
@@ -1398,6 +1394,160 @@ test("find lists Files by type and the box datasets, with a rights hint", async 
   }
 });
 
+/** `count` image Files with distinct names and hashes, in the order the double lists them. */
+function imageFiles(count: number): DoubleFile[] {
+  return Array.from({ length: count }, (_, index) => ({
+    sha256: index.toString(16).padStart(64, "0"),
+    name: `img-${String(index).padStart(4, "0")}.png`,
+    content_type: "image/png",
+    bytes: 1_000,
+  }));
+}
+
+/** The `GET /v1/files` requests of a double, in order. */
+const fileLists = (double: ExamplesDouble) =>
+  double.seen.filter(
+    (seen) => seen.method === "GET" && seen.path === "/v1/files",
+  );
+
+/** The Files sources of a find answer. */
+const fileSources = (reply: Reply) =>
+  (reply.data.sources as Record<string, any>[]).filter(
+    (source) => source.kind === "files",
+  );
+
+test("find reads at most 600 File records a call, in pages of 200, and answers a cursor", async () => {
+  const { client, double } = await setup();
+  try {
+    double.files = imageFiles(1200);
+    const { reply, isError } = await read(client, {
+      action: "find",
+      media: "image/",
+    });
+    assert.equal(isError, false);
+    const lists = fileLists(double);
+    assert.equal(lists.length, 3, "three pages at most");
+    for (const seen of lists)
+      assert.ok(
+        Number(seen.query.limit) <= 200,
+        `a page of ${seen.query.limit} Files`,
+      );
+    assert.equal(reply.data.scanned_files, 600);
+    assert.equal(fileSources(reply)[0]!.count, 600);
+    assert.equal(reply.data.more_files, true);
+    assert.equal(typeof reply.data.next_cursor, "string");
+    assert.deepEqual(reply.next, {
+      action: "find",
+      media: "image/",
+      cursor: reply.data.next_cursor,
+    });
+    assert.match(reply.summary, /600 files read in this call/);
+    assert.match(reply.summary, /More files follow/);
+  } finally {
+    await client.close();
+  }
+});
+
+test("following next of a find reads every File once, and the datasets only in the first answer", async () => {
+  const { client, double } = await setup();
+  try {
+    double.files = imageFiles(1200);
+    const replies: Reply[] = [];
+    let args: Record<string, unknown> = { action: "find", media: "image/" };
+    for (let step = 0; step < 5; step += 1) {
+      const { reply, isError } = await read(client, args);
+      assert.equal(isError, false);
+      replies.push(reply);
+      if (!reply.next) break;
+      args = reply.next;
+    }
+    assert.equal(replies.length, 2, "1,200 Files take two calls");
+    const counted = replies.reduce(
+      (sum, reply) =>
+        sum + fileSources(reply).reduce((n, source) => n + source.count, 0),
+      0,
+    );
+    assert.equal(counted, 1200);
+    assert.deepEqual(
+      replies.map((reply) => reply.data.scanned_files),
+      [600, 600],
+    );
+    // Each page starts where the page before ended: no File is read twice or skipped.
+    assert.deepEqual(
+      fileLists(double).map((seen) => seen.query.after),
+      [undefined, "fl.200", "fl.400", "fl.600", "fl.800", "fl.1000"],
+    );
+    assert.equal(
+      double.seen.filter(
+        (seen) => seen.method === "GET" && seen.path === "/v1/evals/datasets",
+      ).length,
+      1,
+      "the datasets are listed once",
+    );
+    const kindsOf = (reply: Reply) =>
+      new Set(
+        (reply.data.sources as { kind: string }[]).map((source) => source.kind),
+      );
+    assert.ok(kindsOf(replies[0]!).has("dataset"));
+    assert.ok(!kindsOf(replies[1]!).has("dataset"));
+    assert.equal(replies[1]!.data.more_files, undefined);
+    assert.equal(replies[1]!.data.next_cursor, undefined);
+    assert.equal(replies[1]!.next, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("find stops before a page once its time budget is spent, and answers a cursor", async () => {
+  const double = examplesDouble();
+  double.files = imageFiles(1200);
+  let clock = 1_800_000_000_000;
+  const served = double.fetch;
+  // Each page of Files takes 10 s: the second ends at 20 s, past the 15 s budget.
+  double.fetch = async (input, init) => {
+    const response = await served(input, init);
+    if (new URL(input).pathname === "/v1/files") clock += 10_000;
+    return response;
+  };
+  const client = await connect(double.fetch);
+  const now = mock.method(Date, "now", () => clock);
+  try {
+    const { reply, isError } = await read(client, {
+      action: "find",
+      media: "image/",
+    });
+    assert.equal(isError, false);
+    assert.equal(fileLists(double).length, 2, "no third page after 20 s");
+    assert.equal(reply.data.scanned_files, 400);
+    assert.equal(reply.data.more_files, true);
+    assert.equal(reply.data.next_cursor, "fl.400");
+    assert.deepEqual(reply.next, {
+      action: "find",
+      media: "image/",
+      cursor: "fl.400",
+    });
+  } finally {
+    now.mock.restore();
+    await client.close();
+  }
+});
+
+test("find with a cursor and no Files in kinds is refused before anything is read", async () => {
+  const { client, double } = await setup();
+  try {
+    const { reply } = await read(client, {
+      action: "find",
+      kinds: ["dataset"],
+      cursor: "fl.200",
+    });
+    assert.equal(reply.error?.code, "invalid_request");
+    assert.equal(reply.error?.param, "cursor");
+    assert.equal(double.seen.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
 test("guide gives the loop in six lines and the next call for the state", async () => {
   const { client } = await setup();
   try {
@@ -1472,4 +1622,402 @@ test("an item with a save in parts that is open shows it, at every detail", () =
     { offset: 0, size: 10 },
   );
   assert.equal("saving" in plain.data, false);
+});
+
+// ---- measurements and their export -------------------------------------------------
+
+const PROFILE_WITH_MEASUREMENTS = {
+  ...PLAN_PROFILE,
+  scale: { unit: "m" },
+  measurements: [
+    {
+      id: "length",
+      quantity: "length",
+      labels: ["Flow", "Return"],
+      group_by: ["group", "label"],
+    },
+    { id: "valves", quantity: "count", labels: ["Valve"], group_by: ["group"] },
+  ],
+};
+
+function measured(over: Record<string, unknown> = {}) {
+  return {
+    object: "measurements",
+    dataset: PLANS,
+    profile_rev: 1,
+    measurement: "length",
+    quantity: "length",
+    group_by: ["group", "label"],
+    labels: ["Flow", "Return"],
+    unit: "m",
+    scaled: true,
+    commit_seq: 41,
+    complete: true,
+    account: {
+      examples: 3,
+      measured: 3,
+      not_done: { todo: 0, in_progress: 0, skipped: 0 },
+      saving: 0,
+      invalid: 0,
+      uncalibrated: 0,
+      uncalibrated_examples: 0,
+      left_out: [],
+    },
+    total_groups: 2,
+    groups: [
+      {
+        key: { group: "Level 0", label: "Flow" },
+        value: 12.5,
+        examples: 2,
+        annotations: 4,
+      },
+      {
+        key: { group: "Level 1", label: "Return" },
+        value: 3,
+        examples: 1,
+        annotations: 1,
+      },
+    ],
+    ...over,
+  };
+}
+
+const INCOMPLETE = {
+  complete: false,
+  account: {
+    examples: 6,
+    measured: 3,
+    not_done: { todo: 2, in_progress: 0, skipped: 1 },
+    saving: 0,
+    invalid: 0,
+    uncalibrated: 3,
+    uncalibrated_examples: 3,
+    left_out: [
+      { example: "plan-03-p0-t00", reason: "uncalibrated" },
+      { example: "plan-03-p0-t01", reason: "uncalibrated" },
+      { example: "plan-09-c0", reason: "uncalibrated" },
+      { example: "plan-10-c0", reason: "uncalibrated" },
+    ],
+  },
+};
+
+async function withMeasurements(over: Record<string, unknown> = {}) {
+  const { double, client } = await setup();
+  double.datasets.get(PLANS)!.record.profile = PROFILE_WITH_MEASUREMENTS;
+  double.measurements.set(`${PLANS}:length`, measured(over));
+  return { double, client };
+}
+
+test("measurements reads one page at one commit and says what it left out", async () => {
+  const { double, client } = await withMeasurements(INCOMPLETE);
+  try {
+    const { text, reply, isError } = await read(client, {
+      action: "measurements",
+      id: PLANS,
+      measurement: "length",
+    });
+    assert.equal(isError, false, text);
+    assert.ok(!text.includes("\n"));
+    assert.ok(text.length < 2_500, `${text.length} characters`);
+    // The capability is read first, then the route; both with the dataset and the measurement.
+    const paths = double.seen.map((seen) => seen.path);
+    assert.ok(
+      paths.indexOf("/version") < paths.indexOf("/v1/evals/measurements"),
+    );
+    const asked = double.seen.find(
+      (seen) => seen.path === "/v1/evals/measurements",
+    )!;
+    assert.equal(asked.query.dataset, PLANS);
+    assert.equal(asked.query.measurement, "length");
+    assert.equal(asked.query.limit, "15");
+    assert.equal(asked.query.version, undefined);
+    // The answer says it is not complete, and why, in the summary and in the data.
+    assert.match(reply.summary, /NOT complete/);
+    assert.match(reply.summary, /3 gold shapes in 3 items have no calibration/);
+    assert.match(reply.summary, /3 items not done are never measured/);
+    assert.match(reply.summary, /commit 41/);
+    assert.equal(reply.data.complete, false);
+    assert.equal(reply.data.unit, "m");
+    assert.equal(reply.data.scaled, true);
+    assert.equal(reply.data.commit_seq, 41);
+    assert.deepEqual(reply.data.groups[0], {
+      key: { group: "Level 0", label: "Flow" },
+      value: 12.5,
+      items: 2,
+      annotations: 4,
+    });
+    const account = reply.data.account;
+    assert.equal(account.items, 6);
+    assert.equal(account.uncalibrated_shapes, 3);
+    assert.equal(account.uncalibrated_items, 3);
+    assert.deepEqual(account.not_done, { todo: 2, in_progress: 0, skipped: 1 });
+    // Compact names three of the four items left out, and counts the rest.
+    assert.equal(account.left_out.length, 3);
+    assert.equal(account.left_out_more, 1);
+    assert.deepEqual(account.left_out[0], {
+      item: "plan-03-p0-t00",
+      reason: "uncalibrated",
+    });
+    assert.equal(reply.counts?.groups, 2);
+    assert.match(reply.console ?? "", new RegExp(`/evals/datasets/${PLANS}`));
+    // At standard every item left out is named.
+    const standard = await read(client, {
+      action: "measurements",
+      id: PLANS,
+      measurement: "length",
+      detail: "standard",
+    });
+    assert.equal(standard.reply.data.account.left_out.length, 4);
+    assert.equal(standard.reply.data.account.left_out_more, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a complete measurement says so, and pages follow next at the same commit", async () => {
+  const { client, double } = await withMeasurements();
+  try {
+    const many = Array.from({ length: 40 }, (_, n) => ({
+      key: { group: `G${String(n).padStart(2, "0")}`, label: "Flow" },
+      value: n,
+      examples: 1,
+      annotations: 1,
+    }));
+    double.measurements.set(
+      `${PLANS}:length`,
+      measured({ groups: many, total_groups: 40 }),
+    );
+    const first = await read(client, {
+      action: "measurements",
+      id: PLANS,
+      measurement: "length",
+    });
+    assert.match(
+      first.reply.summary,
+      /Complete: every done item and gold shape is in/,
+    );
+    assert.equal(first.reply.data.groups.length, 15);
+    assert.equal(first.reply.data.has_more, true);
+    assert.ok(first.text.length < 2_500, `${first.text.length} characters`);
+    const next = first.reply.next!;
+    assert.equal(next.action, "measurements");
+    assert.equal(next.cursor, first.reply.data.next_cursor);
+    assert.equal(next.measurement, "length");
+    const second = await read(client, { ...next });
+    assert.equal(second.reply.data.groups[0].key.group, "G15");
+    assert.equal(second.reply.data.commit_seq, first.reply.data.commit_seq);
+    const last = await read(client, {
+      action: "measurements",
+      id: PLANS,
+      measurement: "length",
+      cursor: "m1.30",
+    });
+    assert.equal(last.reply.data.has_more, false);
+    assert.equal(last.reply.next, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
+test("the dataset names the measurements of its profile; a profile with several needs a name", async () => {
+  const { client } = await withMeasurements();
+  try {
+    const { reply } = await read(client, { action: "dataset", id: PLANS });
+    assert.deepEqual(reply.data.measurements, [
+      { id: "length", quantity: "length", group_by: ["group", "label"] },
+      { id: "valves", quantity: "count", group_by: ["group"] },
+    ]);
+    const missing = await read(client, { action: "measurements", id: PLANS });
+    assert.equal(missing.isError, true);
+    assert.equal(missing.reply.error?.code, "invalid_request");
+    assert.equal(missing.reply.error?.param, "measurement");
+    assert.match(missing.reply.error?.message ?? "", /length, valves/);
+    // No dataset of that name or id: a 404 is an error, never an empty measurement.
+    const gone = await read(client, {
+      action: "measurements",
+      id: "ds_1765263999999d4e5f6a7b8c9",
+      measurement: "length",
+    });
+    assert.equal(gone.isError, true);
+    assert.equal(gone.reply.error?.status, 404);
+  } finally {
+    await client.close();
+  }
+});
+
+test("export passes the server csv through whole, with the completeness in the summary", async () => {
+  // The text the server made: the tool passes it through, whole and unchanged.
+  const serverCsv =
+    "group,label,value,unit,examples,annotations,complete\r\n'=1+1,Flow,1,m,1,1,false\r\nLevel 1,Return,3,m,1,1,false\r\n";
+  const { client, double } = await withMeasurements({
+    ...INCOMPLETE,
+    csv: serverCsv,
+    groups: [
+      {
+        key: { group: "=1+1", label: "Flow" },
+        value: 1,
+        examples: 1,
+        annotations: 1,
+      },
+      {
+        key: { group: "Level 1", label: "Return" },
+        value: 3,
+        examples: 1,
+        annotations: 1,
+      },
+    ],
+  });
+  try {
+    const { reply, isError, text } = await read(client, {
+      action: "export",
+      id: PLANS,
+      measurement: "length",
+      format: "measurements_csv",
+    });
+    assert.equal(isError, false, text);
+    assert.equal(reply.data.csv, serverCsv);
+    assert.equal(reply.data.rows, 2);
+    assert.equal(reply.data.complete, false);
+    assert.match(reply.summary, /NOT complete/);
+    assert.match(reply.summary, /formula injection/);
+    const asked = double.seen.find(
+      (seen) => seen.path === "/v1/evals/measurements",
+    )!;
+    assert.equal(asked.query.format, "measurements_csv");
+    assert.equal(asked.query.limit, undefined);
+    assert.equal(asked.query.cursor, undefined);
+    // The export names its format, and takes no page.
+    for (const args of [
+      { id: PLANS, measurement: "length" },
+      {
+        id: PLANS,
+        measurement: "length",
+        format: "measurements_csv",
+        limit: 5,
+      },
+      {
+        id: PLANS,
+        measurement: "length",
+        format: "measurements_csv",
+        cursor: "m1.1",
+      },
+    ]) {
+      const refused = await read(client, { action: "export", ...args });
+      assert.equal(refused.isError, true);
+      assert.equal(refused.reply.error?.code, "invalid_request");
+      // The parameter named is the one that is wrong.
+      assert.equal(
+        refused.reply.error?.param,
+        "limit" in args ? "limit" : "cursor" in args ? "cursor" : "format",
+      );
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test("an export too large for one answer is not sent, never cut", async () => {
+  const { client, double } = await withMeasurements();
+  try {
+    const many = Array.from({ length: 2_500 }, (_, n) => ({
+      key: { group: `Group number ${n}`, label: "Flow" },
+      value: n,
+      examples: 1,
+      annotations: 1,
+    }));
+    const header = "group,label,value,unit,examples,annotations,complete\r\n";
+    double.measurements.set(
+      `${PLANS}:length`,
+      measured({
+        groups: many,
+        total_groups: many.length,
+        csv:
+          header +
+          many
+            .map((g) => `${g.key.group},Flow,${g.value},m,1,1,true\r\n`)
+            .join(""),
+      }),
+    );
+    const { reply, text, isError } = await read(client, {
+      action: "export",
+      id: PLANS,
+      measurement: "length",
+      format: "measurements_csv",
+    });
+    assert.equal(isError, false, text);
+    assert.equal(reply.data.csv, undefined);
+    assert.equal(reply.data.rows, 2_500);
+    assert.ok(reply.data.characters > 60_000);
+    assert.equal(reply.truncated, undefined);
+    assert.match(reply.summary, /too large for one answer, so it is not sent/);
+    assert.equal(reply.next?.action, "measurements");
+    assert.ok(text.length < 3_000, `${text.length} characters`);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a server of an older version answers capability_missing, not no data and not a 404", async () => {
+  const { client, double } = await withMeasurements();
+  try {
+    double.capabilities = [];
+    for (const args of [
+      { action: "measurements", id: PLANS, measurement: "length" },
+      {
+        action: "export",
+        id: PLANS,
+        measurement: "length",
+        format: "measurements_csv",
+      },
+    ]) {
+      double.seen.length = 0;
+      const { reply, isError } = await read(client, args);
+      assert.equal(isError, true);
+      assert.equal(reply.error?.code, "capability_missing");
+      assert.equal(reply.error?.status, null);
+      assert.match(reply.error?.message ?? "", /evals_measurements_v1/);
+      assert.match(reply.error?.message ?? "", /older version/);
+      assert.match(reply.error?.message ?? "", /nothing was read/);
+      // Only the capability was asked: the route was never called.
+      assert.ok(
+        double.seen.every((seen) => seen.path !== "/v1/evals/measurements"),
+      );
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+test("the setting off and mixed units keep the server's own words and codes", async () => {
+  const { client, double } = await withMeasurements();
+  try {
+    double.measurements.set(`${PLANS}:length`, {
+      ...measured(),
+      refuse: {
+        code: "measurement_units_mixed",
+        message: "the sum would add values in different units (EUR, USD)",
+      },
+    });
+    const mixed = await read(client, {
+      action: "measurements",
+      id: PLANS,
+      measurement: "length",
+    });
+    assert.equal(mixed.isError, true);
+    assert.equal(mixed.reply.error?.code, "measurement_units_mixed");
+    assert.equal(mixed.reply.error?.status, 400);
+    assert.match(mixed.reply.error?.message ?? "", /EUR, USD/);
+    double.enabled = false;
+    const off = await read(client, {
+      action: "measurements",
+      id: PLANS,
+      measurement: "length",
+    });
+    assert.equal(off.isError, true);
+    assert.equal(off.reply.error?.code, "examples_not_enabled");
+    assert.equal(off.reply.error?.status, 409);
+    assert.match(off.reply.error?.message ?? "", /nothing was read or written/);
+  } finally {
+    await client.close();
+  }
 });

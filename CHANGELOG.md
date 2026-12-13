@@ -4,6 +4,97 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- `lbb_datasets` `find` is bounded. One call read up to 3,000 File records (3 pages of 1,000, one object read for each
+  File) and could outlast the time limit of the host. It now reads pages of 200, at most 3 pages (600 records) a call,
+  and starts no page after 15 seconds. The counts are for the Files of that call. When more Files follow, the answer
+  has `data.more_files: true` and `data.next_cursor`, and `next` holds the same call with `cursor`; follow it and add
+  the counts up. A call with `cursor` reads the Files after the cursor and leaves out the datasets, which are in the
+  first answer. A `cursor` with `kinds` that has no `files` is refused (`invalid_request`, param `cursor`).
+
+- Six read actions that compare models, in `lbb_evals` (none writes, none needs a GPU or a balance; they call
+  `client.evals.modelTable`, `modelDiff`, `modelEffects`, `modelSeeds`, `modelProgress` and `modelBest`, the routes
+  `GET /v1/evals/models/{table,diff,effects,seeds,progress,best}`). `models` lists one row for each model (trained
+  models and models that ran outside LBB) with one column for each test: filters `model_source` (`trained` or
+  `external`), `status`, `method`, `base_family`, `tag`, `has_decision` (`keep`, `drop`, `park` or `none`), `group`,
+  `used` (a dataset or dataset version the model trained on), `created_from`, `created_to` and `with_param`
+  (`key=value`); `baseline` (a model, by id or name) adds each cell's difference to the baseline's cell on the same
+  column; `column` (a key, or at most 50 keys separated by commas) or `column_count` and `result_kind` choose the
+  columns; `group_by`, `sort`, `limit` and `cursor`. `model_diff` (`model` and `baseline`, each by id or name) lists the
+  factor families that differ and each column both models have a result on with its difference, model minus baseline.
+  `effects` (`column`, or `metric`, `label`, `test` and `result_kind`; `family`; `limit`) lists pairs of models that
+  differ in one factor. `seeds` (`model` and the column selector) shows the seed group of a model and its noise bands.
+  `progress` (the selector must name one column; `color_by`) shows one column over time. `best` (the selector) shows the
+  best model of each column, the models tied with it, and the models with no interval to it (`unresolved`). The
+  argument for the kind of a result is `result_kind` (`scored` or `reported`): `kind` keeps its meaning for
+  `datasets_create`. Every answer lists `scored` results (LBB computed them from the predictions of a model) and
+  `reported` results (a caller stated them) apart (`cells.scored` and `cells.reported`, `results.scored` and
+  `results.reported`, `best.scored` and `best.reported`), and a difference never joins the two. The answers keep each
+  difference as the server sent it (`interval`, `interval_missing`, `verdict`, `band`, `warnings`): the tool computes no
+  difference, no interval and no verdict. `scan` comes back whole, and the summary names the scan in a sentence: with
+  `scan.complete` false it starts with `SCAN NOT COMPLETE`, names the bounds and says the figures are those of the part
+  that was read. The `detail` level shows 5, 20 or 100 rows a page and counts what it leaves out (`data.omitted`,
+  `truncated`, and the sentence in the summary); a page of rows is never cut by it: `next` holds the call with the
+  server's `cursor` and the same filters. A page over the output cap is asked again with the rows that fit. A filter an
+  action does not take is refused (`invalid_request`) and nothing is sent. The actions check the capability
+  `model_comparison_reads_v1` of `GET /version`: a server without it answers `model_comparison_unavailable`, and a
+  `@littlebigbrain/client` without the six calls answers `client_too_old`. An answer is one line of JSON.
+- `lbb_datasets` has the actions `measurements` and `export`. `measurements` (`id`, `measurement`, `cursor`, `limit`)
+  reads one page of one measurement of the profile (`dataset` lists the ids in `data.measurements`) over the completed
+  gold of the live dataset, at one commit: groups with their `value`, `items` and `annotations`, the `unit` (`px` when
+  the profile has no calibration unit, never added to a real unit), and `data.account` with every item and gold shape
+  that was left out. `data.complete` is false when any was, and the summary says so. `export` with `format`
+  `measurements_csv` answers the same groups as CSV text in `data.csv`, every text cell guarded against formula
+  injection; a CSV too large for one answer is not cut: the answer says so and points at `measurements`. A server
+  whose `/version` lacks the capability `evals_measurements_v1` answers the tool error `capability_missing` and nothing
+  is read. A sum over values in two units is 400 `measurement_units_mixed`. No action takes a version.
+- Dataset versions, rights, upload and import in the dataset tools, for a server that has them (capabilities `dataset_versions_v1`,
+  `dataset_rights_v1`, `examples_import_v1` and `file_upload_url_v1`, and the examples setting on for the environment; the
+  answers for a server that is older or has the setting off say in plain words that nothing was read or written).
+  `lbb_datasets` has `versions` (the visible dataset versions of a dataset, newest first; a version that is queued, building
+  or failed is not listed), `version` (one by id, `rel_…`, or exact name: its state, counts by split, the leak check, and the
+  rights result of each checked use `policy`, the items kept for tests only `test_only` and the items left out `excluded`,
+  each with the node, policy, rule and sentence that decided, never cut; a list that alone is more than one answer holds is
+  replaced by how to read it whole) and `policy_check` (`rights_action`, and one of `item` or `version`, or neither for the whole
+  dataset; `processor`, `region`, `purpose`, `date`). `lbb_datasets_manage` has `version_create`, `upload`, `import` and
+  `rights_draft`. `version_create`, `import` and `rights_draft` take two calls: with `dry_run` true (the default) the first
+  previews and writes nothing and answers a `confirm` value; the write repeats the request with `dry_run` false and that
+  `confirm`, and a request that differs is refused before anything is sent. Where the client can show a question (MCP form
+  elicitation), the write also asks the person, with the numbers of a fresh preview. `upload` (`name`, `bytes`, `sha256`,
+  `media`, `batch`) answers a signed URL, valid 15 minutes, for the agent to send the File's exact bytes to with a PUT; the tool
+  sends no bytes, and the URL is in the answer once, never in a summary, an error or the call log. `import` (`source`
+  `{kind: files | archive | dataset | coco | jsonl, …, offset, limit}`, `mapping`) takes at most 500 items a call and says where the
+  next window starts; its annotations are tagged `via: mcp` and the server refuses an agent's gold on an item in `test` or
+  `holdout`. `rights_draft` sets a do not train mark that applies at once; a grant (`effect: permit`) is refused with
+  `grant_needs_console`, and no action signs one. This needs the `@littlebigbrain/client` that has `client.evals.versions`,
+  `client.evals.rights`, `client.files.uploadUrl` and `client.evals.examples.importExamples`; raise the client range of this
+  package when that client is released.
+
+- `version_create` makes the dataset version that was previewed, or none. The preview answers `data.snapshot` (the
+  `as_of_commit_seq`, `graph_epoch` and `profile_rev` it read, each as an exact decimal string), and its `next` arguments
+  carry them as `expected_commit_seq`, `expected_graph_epoch` and `expected_profile_rev` with `confirm` and
+  `idempotency_key`; the write repeats them unchanged. The server makes the version only if the dataset is still at that
+  commit and profile revision and the graph is the same one (409 `release_head_moved`, 409 `graph_epoch_changed`: nothing
+  was bound, queued or written; the answer says to preview again), and the tool never previews a later state and creates
+  it. A retry with the same key and the same pin after the dataset changed answers the version the first call froze; the
+  same key with a new pin is refused, so a new preview needs a new key. The preview says in `data.not_pinned` that the
+  server reads rights when the build job runs, so the built version can keep out more than the preview showed. Where the client can ask,
+  the question names the environment, the graph and the pinned state, with the numbers of a preview read at that pin; it
+  says so when the dataset has changed since. A server without the capability `dataset_versions_pin_v1` is refused up
+  front (`dataset_version_pin_unsupported`), the preview too, and so is a preview that lacks the commit, the graph epoch
+  or the profile revision, or has a number that JavaScript cannot hold exactly (`dataset_version_pin_missing`). An answer
+  that does not match the pin is reported loudly with the id of the version that exists
+  (`dataset_version_pin_violated`). The confirm value of `version_create`, `import` and `rights_draft` now names the
+  environment the server resolved (the hosted account, stack id and endpoint, or the client's own endpoint and
+  environment; never a tool argument), the graph, the request and the `idempotency_key`, so a preview made in one
+  environment, graph or key is refused in another; the write needs the key of the preview (`idempotency_key`) and a
+  server that cannot name its environment refuses (`environment_unresolved`); a server you run yourself names the stack
+  from its client's environment, its `consoleEnvironment` option, or the host of its endpoint, and always its endpoint. The previews of `import` and `rights_draft`
+  say in `data.unpinned` what the API cannot pin (an import replaces an item that a person saved after the preview; a mark
+  is not tied to the state of the dataset at the preview). Still no action signs a grant, and every import is tagged
+  `via: mcp`, so the server refuses an agent's gold on an item in `test` or `holdout`. This needs the
+  `@littlebigbrain/client` that has the pin options of `client.evals.versions.create` and `client.endpointUrl`; raise the
+  client range of this package when that client is released. New option of `LbbServerOptions`: `confirmScope`.
+
 ## 0.22.0 (2026-12-12)
 
 - Numbers an agent states of a model, and a backfill of models: `lbb_evals_manage` has `model_results` and
