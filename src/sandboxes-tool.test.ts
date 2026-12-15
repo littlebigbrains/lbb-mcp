@@ -190,6 +190,7 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
         }
       ).properties.action?.enum;
     assert.deepEqual(actions("lbb_sandboxes"), [
+      "gpu_options",
       "retrieve",
       "list",
       "templates_list",
@@ -210,6 +211,7 @@ test("the sandbox tools are read only, mutating and destructive, with the verbs 
       "commands_create",
       "commands_cancel",
       "files_write",
+      "files_keep",
       "files_delete",
     ]);
     // Every description says where sandboxes are on.
