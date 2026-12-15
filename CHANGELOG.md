@@ -2,8 +2,9 @@
 
 All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
-## Unreleased
+## 0.24.0 (2026-12-15)
 
+- Accept `@littlebigbrain/client` ^0.42.0 or ^0.43.0. The GPU fields are read by shape, so the tools run against both.
 - GPU sandboxes. `lbb_sandboxes` has `gpu_options`: the GPU types with memory, price of an hour and stock of each
   region. `lbb_sandboxes_manage` `create` takes `gpu`, `region`, `max_eur` and `network_mode` (`supplier_open`), refuses a
   call that lacks the cap or the consent before any request, waits `wait_ms` for `running`, and answers with the price,
