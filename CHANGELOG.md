@@ -4,6 +4,13 @@ All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
 ## Unreleased
 
+- GPU sandboxes. `lbb_sandboxes` has `gpu_options`: the GPU types with memory, price of an hour and stock of each
+  region. `lbb_sandboxes_manage` `create` takes `gpu`, `region`, `max_eur` and `network_mode` (`supplier_open`), refuses a
+  call that lacks the cap or the consent before any request, waits `wait_ms` for `running`, and answers with the price,
+  the cap and the status. `files_keep` (`sandbox`, `path`, `graph`) saves a workspace file as a File. The descriptions tell
+  the agent to show the price and the cap to the person before a create, to keep results before a stop, and that a stop
+  destroys the pod. Each refusal of a GPU call gets a next step. The contract digest of the sandbox tools follows.
+
 ## 0.23.0 (2026-12-13)
 
 - Require `@littlebigbrain/client` ^0.42.0. New actions check the server's capabilities.
