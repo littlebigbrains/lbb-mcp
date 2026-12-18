@@ -1035,6 +1035,146 @@ test("lbb_evals review_check refuses an incomplete review before any request", a
   await client.close();
 });
 
+test("lbb_model_choice_manage shares a trained model with the environment and takes it back", async () => {
+  const calls: Call[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    return ok({
+      object: "model_share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "environment",
+    });
+  };
+  const client = await connect(fetch);
+
+  const shared = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "environment",
+    },
+  });
+  await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "graph",
+      graph: "crm",
+    },
+  });
+  const noScope = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: { action: "share", model: "mdl_0123456789abcdef01234567" },
+  });
+  const workspace = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "workspace",
+    },
+  });
+  // A shared model is the environment's choice, as provider lbb.
+  await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "put_choice",
+      use: "decide",
+      provider: "lbb",
+      model: "mdl_0123456789abcdef01234567",
+    },
+  });
+
+  assert.notEqual(shared.isError, true);
+  assert.equal(noScope.isError, true);
+  assert.equal(workspace.isError, true);
+  assert.deepEqual(
+    calls.map((call) => {
+      const url = new URL(call.input);
+      return `${call.init.method} ${url.pathname}?${url.searchParams}`;
+    }),
+    [
+      "PUT /v1/models/shares?graph=g",
+      "PUT /v1/models/shares?graph=crm",
+      "PUT /v1/models/choices?graph=g",
+    ],
+  );
+  assert.deepEqual(JSON.parse(calls[0].init.body ?? "{}"), {
+    model: "mdl_0123456789abcdef01234567",
+    scope: "environment",
+  });
+  assert.deepEqual(JSON.parse(calls[2].init.body ?? "{}"), {
+    use: "decide",
+    model: { provider: "lbb", model: "mdl_0123456789abcdef01234567" },
+  });
+});
+
+test("lbb_model_choice_manage asks the person before it shares a model with the workspace, and never to take a share back", async () => {
+  const model = "mdl_0123456789abcdef01234567";
+  const calls: Call[] = [];
+  const asked: string[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    return ok({ object: "model_share", model, scope: "workspace" });
+  };
+  const share = (scope: string) => ({
+    name: "lbb_model_choice_manage",
+    arguments: { action: "share", model, scope, graph: "crm" },
+  });
+  const sentCalls = () =>
+    calls.map((call) => `${call.init.method} ${new URL(call.input).pathname}`);
+
+  // A client that cannot ask is refused: nothing is sent.
+  const silent = await connect(fetch);
+  const refused = await silent.callTool(share("workspace"));
+  assert.equal(refused.isError, true);
+  assert.equal(
+    (refused.structuredContent as { error: { code: string } }).error.code,
+    "approval_required",
+  );
+  assert.equal(calls.length, 0);
+  // Taking a share back asks nothing.
+  const narrowed = await silent.callTool(share("environment"));
+  assert.notEqual(narrowed.isError, true);
+  assert.deepEqual(sentCalls(), ["PUT /v1/models/shares"]);
+  await silent.close();
+
+  // A person who declines sends nothing; one who approves sends the one request.
+  calls.length = 0;
+  let answer: "decline" | "accept" = "decline";
+  const asking = await connect(fetch, undefined, (params) => {
+    asked.push(params.message);
+    return answer === "accept"
+      ? { action: "accept", content: { confirm: true } }
+      : { action: "decline" };
+  });
+  const declined = await asking.callTool(share("workspace"));
+  assert.equal(declined.isError, true);
+  assert.equal(
+    (declined.structuredContent as { error: { code: string } }).error.code,
+    "approval_declined",
+  );
+  assert.equal(calls.length, 0);
+  answer = "accept";
+  const approved = await asking.callTool(share("workspace"));
+  assert.notEqual(approved.isError, true);
+  assert.deepEqual(sentCalls(), ["PUT /v1/models/shares"]);
+  assert.deepEqual(JSON.parse(calls[0].init.body ?? "{}"), {
+    model,
+    scope: "workspace",
+  });
+  assert.equal(asked.length, 2);
+  assert.match(asked[0], /every environment of this workspace/);
+  assert.match(asked[0], /pays for its own GPU time/);
+  // Narrowing to the environment or the graph, and any other action, asks no question.
+  await asking.callTool(share("environment"));
+  await asking.callTool(share("graph"));
+  assert.equal(asked.length, 2);
+  await asking.close();
+});
+
 test("lbb_model_choice_manage sets and removes a model choice", async () => {
   const calls: Call[] = [];
   const fetch: FetchLike = async (input, init) => {
