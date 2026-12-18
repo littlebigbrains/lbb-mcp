@@ -2297,6 +2297,45 @@ test("lbb_model_choice reads the model choices of the workflow uses", async () =
   );
 });
 
+test("lbb_model_choice reads the sharing of the graph's trained models and what others shared", async () => {
+  const calls: Call[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    const path = new URL(input).pathname;
+    if (path.endsWith("/shared")) return ok({ object: "list", data: [] });
+    return ok({
+      object: "list",
+      scopes_available: ["graph", "environment"],
+      data: [],
+    });
+  };
+  const client = await connect(fetch);
+
+  const shares = await client.callTool({
+    name: "lbb_model_choice",
+    arguments: { action: "shares", graph: "crm" },
+  });
+  const shared = await client.callTool({
+    name: "lbb_model_choice",
+    arguments: { action: "shared" },
+  });
+
+  assert.notEqual(shares.isError, true);
+  assert.notEqual(shared.isError, true);
+  assert.deepEqual(
+    (payload(shares).data as Schemas["ModelShareListResponse"])
+      .scopes_available,
+    ["graph", "environment"],
+  );
+  assert.deepEqual(
+    calls.map((call) => {
+      const url = new URL(call.input);
+      return `${call.init.method ?? "GET"} ${url.pathname}?${url.searchParams}`;
+    }),
+    ["GET /v1/models/shares?graph=crm", "GET /v1/models/shared?graph=g"],
+  );
+});
+
 test("lbb_model_choice reads the options, the trials and the switches", async () => {
   const calls: Call[] = [];
   const fetch: FetchLike = async (input, init) => {

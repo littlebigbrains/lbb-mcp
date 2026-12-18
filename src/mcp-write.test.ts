@@ -1035,6 +1035,82 @@ test("lbb_evals review_check refuses an incomplete review before any request", a
   await client.close();
 });
 
+test("lbb_model_choice_manage shares a trained model with the environment and takes it back", async () => {
+  const calls: Call[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    return ok({
+      object: "model_share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "environment",
+    });
+  };
+  const client = await connect(fetch);
+
+  const shared = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "environment",
+    },
+  });
+  await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "graph",
+      graph: "crm",
+    },
+  });
+  const noScope = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: { action: "share", model: "mdl_0123456789abcdef01234567" },
+  });
+  const workspace = await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "share",
+      model: "mdl_0123456789abcdef01234567",
+      scope: "workspace",
+    },
+  });
+  // A shared model is the environment's choice, as provider lbb.
+  await client.callTool({
+    name: "lbb_model_choice_manage",
+    arguments: {
+      action: "put_choice",
+      use: "decide",
+      provider: "lbb",
+      model: "mdl_0123456789abcdef01234567",
+    },
+  });
+
+  assert.notEqual(shared.isError, true);
+  assert.equal(noScope.isError, true);
+  assert.equal(workspace.isError, true);
+  assert.deepEqual(
+    calls.map((call) => {
+      const url = new URL(call.input);
+      return `${call.init.method} ${url.pathname}?${url.searchParams}`;
+    }),
+    [
+      "PUT /v1/models/shares?graph=g",
+      "PUT /v1/models/shares?graph=crm",
+      "PUT /v1/models/choices?graph=g",
+    ],
+  );
+  assert.deepEqual(JSON.parse(calls[0].init.body ?? "{}"), {
+    model: "mdl_0123456789abcdef01234567",
+    scope: "environment",
+  });
+  assert.deepEqual(JSON.parse(calls[2].init.body ?? "{}"), {
+    use: "decide",
+    model: { provider: "lbb", model: "mdl_0123456789abcdef01234567" },
+  });
+});
+
 test("lbb_model_choice_manage sets and removes a model choice", async () => {
   const calls: Call[] = [];
   const fetch: FetchLike = async (input, init) => {

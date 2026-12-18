@@ -2,6 +2,16 @@
 
 All notable changes to the `@littlebigbrain/mcp` package are documented here.
 
+## Unreleased
+
+- Share trained models. `lbb_model_choice` has two read actions: `shares` (the finished trained models of the graph and
+  how widely each is shared) and `shared` (the models other graphs shared with the environment and whether a GPU pod
+  serves each one). `lbb_model_choice_manage` has `share` (`model` the `mdl_` id, `scope` `graph` or `environment`).
+  `provider` takes `lbb`, so `put_choice` can choose a trained model (a model shared with the environment can be the
+  environment's choice) and `start` can test one. The descriptions say that a switch of `route`, `fit`, `rerank` and
+  `label` takes a trained model that serves the job. The contract digest follows. No approval: sharing changes who can
+  use a model inside one environment and removes no data.
+
 ## 0.24.0 (2026-12-15)
 
 - Accept `@littlebigbrain/client` ^0.42.0 or ^0.43.0. The GPU fields are read by shape, so the tools run against both.
