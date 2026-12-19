@@ -1900,7 +1900,7 @@ export function registerLbbTools(
     "lbb_model_choice",
     {
       description:
-        "Model choice, read only: which model each use of a model on the graph runs, and trials that test other models against the graph's ground truth (the checked calls: a person's review, else the judge's verdict). options shows per use the model it runs now (current), LBB's model (default), a switch (switched), its checked calls, and the models a trial can test with their efforts, prices and whether the server holds their key; available=false with a reason when trials cannot run. trials lists the trials, newest first, each with its report: calls compared, both models' right share, mean score (0 to 1), cost per call and median time, the difference with its 95% interval (delta, ci_low, ci_high), outcome (too_few, better, same, worse) and qualifies (meets the bar: at least 20 calls, at most 5 points worse at the low end, no more failures, cheaper or better). trial reads one trial with its compared calls; trial_call reads one call with both answers and the ground truth. switches lists the switched uses. choices lists the model choices of the workflow uses (extract, decide, embed): without workflow the environment's row of each use and each workflow's own choice; with workflow the row in force for each of its uses (its own, else the environment's, else the default). A row has scope (environment or workflow), model, source (person or default), since, by, the model before, the use's default and options (the models it can run, with efforts, list prices and whether the server holds their key). One page in data: has_more and next_cursor page it with cursor and limit. Start, stop, switch or revert, and set or remove a choice, with lbb_model_choice_manage.",
+        "Model choice, read only: which model each use of a model on the graph runs, and trials that test other models against the graph's ground truth (the checked calls: a person's review, else the judge's verdict). options shows per use the model it runs now (current), LBB's model (default), a switch (switched), its checked calls, and the models a trial can test with their efforts, prices and whether the server holds their key; available=false with a reason when trials cannot run. trials lists the trials, newest first, each with its report: calls compared, both models' right share, mean score (0 to 1), cost per call and median time, the difference with its 95% interval (delta, ci_low, ci_high), outcome (too_few, better, same, worse) and qualifies (meets the bar: at least 20 calls, at most 5 points worse at the low end, no more failures, cheaper or better). trial reads one trial with its compared calls; trial_call reads one call with both answers and the ground truth. switches lists the switched uses. choices lists the model choices of the workflow uses (extract, decide, embed): without workflow the environment's row of each use and each workflow's own choice; with workflow the row in force for each of its uses (its own, else the environment's, else the default). A row has scope (environment or workflow), model, source (person or default), since, by, the model before, the use's default and options (the models it can run, with efforts, list prices and whether the server holds their key; the trained models of the graph and the ones other graphs shared with the environment, with where they come from in shared). One page in data: has_more and next_cursor page it with cursor and limit. shares lists the finished trained models of the graph with how widely each is shared (graph = only this graph, environment = every graph of the environment, on the environment's GPU), whether it can be shared and, if not, why. shared lists the trained models other graphs shared with this environment, where each comes from, and whether a GPU pod of this environment can serve it now. Start, stop, switch or revert, set or remove a choice, and share a trained model, with lbb_model_choice_manage.",
       inputSchema: {
         action: z.enum([
           "options",
@@ -1909,6 +1909,8 @@ export function registerLbbTools(
           "trial_call",
           "switches",
           "choices",
+          "shares",
+          "shared",
         ]),
         trial_id: z
           .string()
@@ -1969,6 +1971,10 @@ export function registerLbbTools(
               limit: args.limit,
               cursor: args.cursor,
             });
+          case "shares":
+            return models.shares.list();
+          case "shared":
+            return models.shared();
         }
       }),
   );
@@ -1977,7 +1983,7 @@ export function registerLbbTools(
     "lbb_model_choice_manage",
     {
       description:
-        "Model choice, writes. start tests a candidate model on the uses in jobs (without jobs, every use it can do that has checked calls): the server answers those checked calls again with the candidate and scores it and the model in use against the same ground truth. It changes no model and spends at most max_cost_usd of model and judge cost (default the server's, $10.00); an open trial of the same use and candidate comes back as it is. Pick candidates from lbb_model_choice action=options (provider anthropic or google with an effort, or typesafe jev-latest; a google candidate is tested on ask only). A trial runs by itself: poll lbb_model_choice action=trial until its status is no longer running. stop ends a trial; it keeps what it compared. limit sets a trial's max_cost_usd (above what it spent); a trial that ended at its limit before its target goes on. switch makes the trial's use run its candidate on this graph from the next call on; only a trial that qualifies and compared with the model in use switches (ask to a Claude model, route to a Jev model). Show the user the trial's report (score, difference and interval, cost per call, time) and switch only what the user confirmed. revert puts the use back on LBB's model. put_choice chooses the model of a workflow use (use extract or decide, provider, model, effort; extract runs anthropic, google or mock, decide runs typesafe, google-ai-studio or mock) for the environment, or for one workflow with workflow: the next calls run it. Pick the model from the row's options in lbb_model_choice action=choices, show the user the price per million tokens of the model in use and of the new one, and set only what the user confirmed. delete_choice removes a choice: the use runs the environment's choice, else its default; it answers {id, object, deleted: true}. Both change only the model of future calls and remove no data, so neither asks for approval.",
+        "Model choice, writes. start tests a candidate model on the uses in jobs (without jobs, every use it can do that has checked calls): the server answers those checked calls again with the candidate and scores it and the model in use against the same ground truth. It changes no model and spends at most max_cost_usd of model and judge cost (default the server's, $10.00); an open trial of the same use and candidate comes back as it is. Pick candidates from lbb_model_choice action=options (provider anthropic or google with an effort, or typesafe jev-latest; a google candidate is tested on ask only). A trial runs by itself: poll lbb_model_choice action=trial until its status is no longer running. stop ends a trial; it keeps what it compared. limit sets a trial's max_cost_usd (above what it spent); a trial that ended at its limit before its target goes on. switch makes the trial's use run its candidate on this graph from the next call on; only a trial that qualifies and compared with the model in use switches (ask to a Claude model, route to a Jev model, route, fit, rerank and label to a trained model that serves the job: provider lbb, model the mdl_ id, the graph's own or one shared with the environment). Show the user the trial's report (score, difference and interval, cost per call, time) and switch only what the user confirmed. revert puts the use back on LBB's model. put_choice chooses the model of a workflow use (use extract or decide, provider, model, effort; extract runs anthropic, google or mock, decide runs typesafe, google-ai-studio or mock; a trained model is provider lbb with its mdl_ id) for the environment, or for one workflow with workflow: the next calls run it. A trained model of one graph can be a workflow's choice in its own graph; a trained model shared with the environment (share) can be the environment's choice and any workflow's. Pick the model from the row's options in lbb_model_choice action=choices, show the user the price per million tokens of the model in use and of the new one (a trained model runs on a GPU pod and is billed by GPU time), and set only what the user confirmed. delete_choice removes a choice: the use runs the environment's choice, else its default; it answers {id, object, deleted: true}. share sets how widely a trained model of the graph is shared (model the mdl_ id, scope graph, environment or workspace): environment lets every graph of the environment use it, on the environment's own GPU (no weights are copied; each graph's calls are logged in that graph); workspace lets every other environment of the account in this cell use it, each on its own GPU and paid by that environment (calls and data stay in the environment that makes them; only an account session can set it, so an environment API key gets model_share_needs_session, and a server without accounts gets model_share_scope_unavailable; the cell may not serve it yet: lbb_model_choice action=shared says why in not_served_because); graph takes it back, and a call in another graph or environment runs the next model within seconds, and so does a workspace share taken back to environment or graph (any key of the environment can do that). Show the user the model and the scope and set only what the user confirmed. put_choice, delete_choice and share with the scope graph or environment change only who can use a model inside one environment and which model future calls run, and remove no data, so they ask for no approval. share with the scope workspace changes what other environments run and pay for, so it asks the person to approve it. ${host.approvalText}",
       inputSchema: {
         action: z.enum([
           "start",
@@ -1987,17 +1993,25 @@ export function registerLbbTools(
           "revert",
           "put_choice",
           "delete_choice",
+          "share",
         ]),
-        provider: modelProvider
+        provider: z
+          .enum([...modelProvider.options, "lbb"])
           .optional()
           .describe(
-            "start: the candidate's provider (anthropic, google, typesafe or mock; google tests the Gemini models on ask only); put_choice: the model's provider (extract: anthropic, google or mock; decide: typesafe, google-ai-studio or mock; mock only on a local server).",
+            "start: the candidate's provider (anthropic, google, typesafe or mock; google tests the Gemini models on ask only; lbb a trained model); put_choice: the model's provider (extract: anthropic, google or mock; decide: typesafe, google-ai-studio or mock; lbb a trained model; mock only on a local server).",
           ),
         model: z
           .string()
           .optional()
           .describe(
-            "start / put_choice: the model id, e.g. claude-haiku-5-5 or jev-latest.",
+            "start / put_choice: the model id, e.g. claude-haiku-5-5 or jev-latest, or a trained model's mdl_ id with provider lbb. share: the trained model's mdl_ id.",
+          ),
+        scope: z
+          .enum(["graph", "environment", "workspace"])
+          .optional()
+          .describe(
+            "share: graph (only this graph uses the model), environment (every graph of the environment does) or workspace (every other environment of the account in this cell does, each on its own GPU; it asks the person to approve it).",
           ),
         effort: z
           .enum(["low", "medium", "high", "xhigh", "max"])
@@ -2056,66 +2070,90 @@ export function registerLbbTools(
       },
       annotations: MUTATING,
     },
-    (args) =>
-      run(client, `lbb_model_choice_manage.${args.action}`, args.detail, () => {
-        const models = scoped(client, args.graph).models;
-        switch (args.action) {
-          case "start":
-            if (!args.provider || !args.model) {
-              throw new Error("start requires provider and model");
-            }
-            if (args.provider === "google-ai-studio") {
-              throw new Error(
-                "start does not test google-ai-studio; use anthropic, google, typesafe or mock",
-              );
-            }
-            return models.trials.create({
-              candidate: {
-                provider: args.provider,
+    async (args, extra) => {
+      // Sharing with the whole workspace changes what other environments run and pay for: the person
+      // approves it. Taking a share back, and every other action, ask nothing.
+      if (args.action === "share" && args.scope === "workspace") {
+        const refused = await host.approve(extra, {
+          message: `Share the trained model ${oneLine(args.model ?? "")} of ${graphLabel(client, args.graph)} with every environment of this workspace? Each of them can then use it on its own GPU and pays for its own GPU time; its calls and data stay in the environment that makes them. You can take it back at any time.`,
+        });
+        if (refused) return refused;
+      }
+      return run(
+        client,
+        `lbb_model_choice_manage.${args.action}`,
+        args.detail,
+        () => {
+          const models = scoped(client, args.graph).models;
+          switch (args.action) {
+            case "start":
+              if (!args.provider || !args.model) {
+                throw new Error("start requires provider and model");
+              }
+              if (args.provider === "google-ai-studio") {
+                throw new Error(
+                  "start does not test google-ai-studio; use anthropic, google, typesafe, lbb or mock",
+                );
+              }
+              return models.trials.create({
+                candidate: {
+                  provider: args.provider,
+                  model: args.model,
+                  ...(args.effort ? { effort: args.effort } : {}),
+                },
+                ...(args.jobs ? { jobs: args.jobs } : {}),
+                ...(args.target ? { target: args.target } : {}),
+                ...(args.days ? { days: args.days } : {}),
+                ...(args.max_cost_usd
+                  ? { max_cost_usd: args.max_cost_usd }
+                  : {}),
+              });
+            case "stop":
+              if (!args.trial_id) throw new Error("stop requires trial_id");
+              return models.trials.stop(args.trial_id);
+            case "limit":
+              if (!args.trial_id || !args.max_cost_usd) {
+                throw new Error("limit requires trial_id and max_cost_usd");
+              }
+              return models.trials.limit(args.trial_id, args.max_cost_usd);
+            case "switch":
+              if (!args.trial_id) throw new Error("switch requires trial_id");
+              return models.switches.create({ trial: args.trial_id });
+            case "revert":
+              if (!args.job) throw new Error("revert requires job");
+              return models.switches.revert(args.job);
+            case "put_choice":
+              if (!args.use || !args.provider || !args.model) {
+                throw new Error("put_choice requires use, provider and model");
+              }
+              return models.choices.put({
+                use: args.use,
+                model: {
+                  provider: args.provider,
+                  model: args.model,
+                  ...(args.effort ? { effort: args.effort } : {}),
+                },
+                ...(args.workflow ? { workflow: args.workflow } : {}),
+                ...(args.experiment ? { experiment: args.experiment } : {}),
+              });
+            case "delete_choice":
+              if (!args.use) throw new Error("delete_choice requires use");
+              return models.choices.delete({
+                use: args.use,
+                workflow: args.workflow,
+              });
+            case "share":
+              if (!args.model || !args.scope) {
+                throw new Error("share requires model (an mdl_ id) and scope");
+              }
+              return models.shares.set({
                 model: args.model,
-                ...(args.effort ? { effort: args.effort } : {}),
-              },
-              ...(args.jobs ? { jobs: args.jobs } : {}),
-              ...(args.target ? { target: args.target } : {}),
-              ...(args.days ? { days: args.days } : {}),
-              ...(args.max_cost_usd ? { max_cost_usd: args.max_cost_usd } : {}),
-            });
-          case "stop":
-            if (!args.trial_id) throw new Error("stop requires trial_id");
-            return models.trials.stop(args.trial_id);
-          case "limit":
-            if (!args.trial_id || !args.max_cost_usd) {
-              throw new Error("limit requires trial_id and max_cost_usd");
-            }
-            return models.trials.limit(args.trial_id, args.max_cost_usd);
-          case "switch":
-            if (!args.trial_id) throw new Error("switch requires trial_id");
-            return models.switches.create({ trial: args.trial_id });
-          case "revert":
-            if (!args.job) throw new Error("revert requires job");
-            return models.switches.revert(args.job);
-          case "put_choice":
-            if (!args.use || !args.provider || !args.model) {
-              throw new Error("put_choice requires use, provider and model");
-            }
-            return models.choices.put({
-              use: args.use,
-              model: {
-                provider: args.provider,
-                model: args.model,
-                ...(args.effort ? { effort: args.effort } : {}),
-              },
-              ...(args.workflow ? { workflow: args.workflow } : {}),
-              ...(args.experiment ? { experiment: args.experiment } : {}),
-            });
-          case "delete_choice":
-            if (!args.use) throw new Error("delete_choice requires use");
-            return models.choices.delete({
-              use: args.use,
-              workflow: args.workflow,
-            });
-        }
-      }),
+                scope: args.scope,
+              });
+          }
+        },
+      );
+    },
   );
 
   const datasetId = (id?: string) => {
