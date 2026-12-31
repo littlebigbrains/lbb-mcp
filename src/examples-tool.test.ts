@@ -17,7 +17,7 @@ import {
   environmentOfEndpoint,
 } from "./examples-answer.js";
 import { itemData } from "./examples-views.js";
-import { connect } from "./test-support.js";
+import { connect, ok, sent, type Sent } from "./test-support.js";
 
 type Reply = {
   summary: string;
@@ -106,6 +106,8 @@ test("the three tools are registered with titles, annotations and flat actions",
       "versions",
       "version",
       "policy_check",
+      "classification_report",
+      "route_comparison_estimate",
     ]);
     assert.deepEqual(schema("lbb_datasets_manage").properties.action?.enum, [
       "datasets_create",
@@ -117,6 +119,7 @@ test("the three tools are registered with titles, annotations and flat actions",
       "rights_draft",
       "upload",
       "import",
+      "route_comparison",
     ]);
     // Only actions with a server route are in the tools: no stub answers not_available.
     for (const stub of ["release", "render"])
@@ -1707,6 +1710,454 @@ async function withMeasurements(over: Record<string, unknown> = {}) {
   double.measurements.set(`${PLANS}:length`, measured(over));
   return { double, client };
 }
+
+test("classification_report binds the two submitted Files to the requested version, never promotion", async () => {
+  const args = {
+    action: "classification_report",
+    id: PLANS,
+    version: "rel_" + "a".repeat(24),
+    root_digest: "blake3:" + "a".repeat(64),
+    graph_epoch: "18446744073709551615",
+    task: "route+A & tier=β#2",
+    graph: "diagnostics",
+    baseline_sha256: "a".repeat(64),
+    candidate_sha256: "b".repeat(64),
+  };
+  const double = examplesDouble();
+  double.capabilities.push("examples_classification_report_v1");
+  let calls = 0;
+  const client = await connect(async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname !== "/v1/evals/examples/classification-report")
+      return double.fetch(input, init);
+    calls++;
+    assert.equal(init?.method, "GET");
+    assert.equal(init?.body, undefined);
+    assert.equal(url.searchParams.get("graph"), args.graph);
+    assert.equal(url.searchParams.get("dataset"), PLANS);
+    assert.equal(url.searchParams.has("tier"), false);
+    assert.equal(url.searchParams.get("release"), args.version);
+    for (const field of [
+      "root_digest",
+      "graph_epoch",
+      "task",
+      "baseline_sha256",
+      "candidate_sha256",
+    ] as const)
+      assert.equal(url.searchParams.get(field), args[field]);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      text: async () =>
+        JSON.stringify({
+          dataset: PLANS,
+          release: args.version,
+          root_digest: args.root_digest,
+          graph_epoch: args.graph_epoch,
+          task: args.task,
+          split: "test",
+          attribution: "unverified",
+          promotion_eligible: false,
+          ci_low: null,
+          baseline: { sha256: args.baseline_sha256 },
+          candidate: {
+            sha256: calls === 1 ? args.candidate_sha256 : args.baseline_sha256,
+          },
+        }),
+    };
+  });
+  try {
+    assert.ok((await read(client, { ...args, version: "latest" })).isError);
+    const result = await read(client, args);
+    assert.equal(result.isError, false, result.text);
+    assert.match(result.reply.summary, /unverified/);
+    assert.equal(result.reply.data.promotion_eligible, false);
+    assert.ok((await read(client, args)).isError);
+    double.capabilities = [];
+    const missing = await read(client, { ...args, graph: "older" });
+    assert.equal(missing.reply.error?.code, "capability_missing");
+    assert.match(
+      missing.reply.error?.message ?? "",
+      /examples_classification_report_v1/,
+    );
+    assert.equal(calls, 2);
+  } finally {
+    await client.close();
+  }
+});
+
+const routeSource = {
+  id: PLANS,
+  version: "rel_" + "a".repeat(24),
+  model: "mdl_" + "b".repeat(24),
+  root_digest: "blake3:" + "c".repeat(64),
+  graph_epoch: "18446744073709551615",
+};
+const routeSplit = {
+  dataset: PLANS,
+  release: routeSource.version,
+  root_digest: routeSource.root_digest,
+  graph_epoch: routeSource.graph_epoch,
+};
+const routeEstimate = {
+  object: "examples_route_comparison_estimate",
+  ...routeSplit,
+  diagnostic_only: true,
+  qualifies: false,
+  test_rows: 12,
+  overlapping_test_rows: 0,
+  verified_training_sources: 2,
+  destination: "gpu_pod",
+  processor: "gpu-eu",
+  spend: {
+    baseline_ceiling_verified: false,
+    gpu_time_separate: true,
+    baseline_estimated_micro_usd: 24,
+    candidate_per_call_micro_usd: 1,
+    candidate_estimated_micro_usd: 12,
+    estimated_micro_usd: 36,
+  },
+  suggested_stop_micro_usd: 10000,
+  estimate_digest: "d".repeat(64),
+  baseline: { provider: "typesafe", model: "jev-latest", effort: null },
+  candidate: {
+    model: routeSource.model,
+    base_sha256: "1".repeat(64),
+    config_sha256: "2".repeat(64),
+    adapter_sha256: "3".repeat(64),
+  },
+};
+const routePins = {
+  expected_jev: routeEstimate.baseline,
+  pins: routeEstimate.candidate,
+  expected_estimate_digest: routeEstimate.estimate_digest,
+  stop_micro_usd: routeEstimate.suggested_stop_micro_usd,
+};
+const routeReport = {
+  ...routeSplit,
+  diagnostic_only: true,
+  qualifies: false,
+  metrics: { accuracy_delta: -0.1 },
+  spend: { actual_micro_usd: 12 },
+};
+const routePath = "/v1/evals/examples/route-comparison";
+const routeCapability = "examples_route_comparison_v1";
+const routeScope = {
+  graph: "plans",
+  environment: "staging",
+  detail: "standard",
+};
+const previewArgs = {
+  action: "route_comparison",
+  ...routeSource,
+  ...routeScope,
+};
+
+async function routeSession(capable = true) {
+  const calls: Sent[] = [];
+  const asked: string[] = [];
+  const state = {
+    approve: true,
+    status: 200,
+    estimate: structuredClone(routeEstimate),
+    result: { ...routeReport },
+  };
+  const client = await connect(
+    async (input, init) => {
+      const request = sent({ input, init: init ?? {} });
+      calls.push(request);
+      if (request.path === "/version")
+        return ok({ capabilities: capable ? [routeCapability] : [] });
+      if (request.path === `${routePath}/estimate`) return ok(state.estimate);
+      assert.equal(request.path, routePath);
+      if (state.status === 0) throw new TypeError("lost comparison response");
+      if (state.status === 200) return ok(state.result);
+      const code =
+        state.status === 409
+          ? "route_comparison_estimate_changed"
+          : "unavailable";
+      return {
+        ok: false,
+        status: state.status,
+        text: async () =>
+          JSON.stringify({
+            error: {
+              code,
+              message: "Comparison unavailable",
+              request_id: "req_1",
+            },
+          }),
+      };
+    },
+    { environmentArgument: "Which environment", consoleEnvironment: "staging" },
+    (params) => {
+      asked.push(params.message);
+      return { action: "accept", content: { confirm: state.approve } };
+    },
+    { form: {} },
+    { maxRetries: 3 },
+  );
+  return { client, calls, asked, state };
+}
+
+function routePosts(calls: Sent[]) {
+  // Scoped SDK clients may check /version. No source resolution or other HTTP is allowed.
+  for (const c of calls.filter((c) => c.path === "/version"))
+    assert.equal(c.method, "GET");
+  return calls.filter((c) => c.path !== "/version");
+}
+const routePost = (suffix: string, body: unknown) => ({
+  method: "POST",
+  path: routePath + suffix,
+  body,
+  query: {
+    graph: routeScope.graph,
+    expected_graph_epoch: routeSource.graph_epoch,
+  },
+  key: undefined,
+});
+const estimatePost = routePost("/estimate", {
+  ...routeSplit,
+  model: routeSource.model,
+});
+
+test("route_comparison_estimate returns the full free estimate and sends the agent to a manage preview before approval", async () => {
+  const { client, calls, asked, state } = await routeSession();
+  try {
+    const args = { ...previewArgs, action: "route_comparison_estimate" };
+    const { reply, isError, text } = await read(client, args);
+    assert.equal(isError, false, text);
+    assert.deepEqual(reply.data, routeEstimate);
+    assert.match(reply.summary, /Diagnostic only.*qualifies: false/i);
+    assert.match(reply.summary, /Jev ceiling is unverified/);
+    assert.match(reply.summary, /GPU pod time is billed separately/);
+    assert.match(reply.summary, /lbb_datasets_manage.*before asking/);
+    assert.deepEqual(reply.next, {
+      ...previewArgs,
+      dry_run: true,
+      stop_micro_usd: routePins.stop_micro_usd,
+    });
+    assert.deepEqual(routePosts(calls), [estimatePost]);
+    state.estimate.spend.gpu_time_separate = false;
+    assert.doesNotMatch(
+      (await read(client, args)).reply.summary,
+      /GPU pod time/,
+    );
+    assert.deepEqual(asked, []);
+  } finally {
+    await client.close();
+  }
+});
+
+test("route comparisons refuse malformed or missing frozen selectors without any HTTP, and require the capability", async () => {
+  const { client, calls, asked } = await routeSession(false);
+  try {
+    for (const [tool, action] of [
+      ["lbb_datasets", "route_comparison_estimate"],
+      ["lbb_datasets_manage", "route_comparison"],
+    ] as const) {
+      for (const change of [
+        { id: "Plans" },
+        { id: "ds_123" },
+        { version: "latest" },
+        { model: "route" },
+        { model: "mdl_" + "A".repeat(24) },
+        { root_digest: "blake3:" + "F".repeat(64) },
+        { graph_epoch: "18446744073709551616" },
+        { graph_epoch: "01" },
+        ...Object.keys(routeSource).map((k) => ({ [k]: undefined })),
+      ]) {
+        const result = await client.callTool({
+          name: tool,
+          arguments: { ...previewArgs, action, ...change },
+        });
+        assert.equal(result.isError, true, JSON.stringify(change));
+      }
+      assert.deepEqual(calls, []);
+      if (tool === "lbb_datasets_manage") {
+        for (const stop_micro_usd of [0, -1, 1.5, 100_000_001]) {
+          const result = await client.callTool({
+            name: tool,
+            arguments: { ...previewArgs, action, stop_micro_usd },
+          });
+          assert.equal(result.isError, true);
+        }
+        assert.deepEqual(calls, []);
+      }
+      const missing = await call(client, tool, { ...previewArgs, action });
+      assert.equal(missing.reply.error?.code, "capability_missing");
+      assert.ok(missing.reply.error?.message.includes(routeCapability));
+      assert.deepEqual(routePosts(calls), []);
+      calls.length = 0;
+    }
+    assert.deepEqual(asked, []);
+  } finally {
+    await client.close();
+  }
+});
+
+test("route_comparison preview only estimates, defaults to dry_run and binds every pin and the chosen stop", async () => {
+  const { client, calls, asked } = await routeSession();
+  try {
+    for (const extra of [{}, { dry_run: true, stop_micro_usd: 100_000_000 }]) {
+      const preview = await manage(client, { ...previewArgs, ...extra });
+      assert.equal(preview.isError, false, preview.text);
+      const confirm = preview.reply.data.confirm;
+      assert.match(confirm, /^cf_[a-f0-9]{24}$/);
+      assert.deepEqual(preview.reply.data, {
+        dry_run: true,
+        estimate: routeEstimate,
+        unpinned: false,
+        confirm,
+      });
+      assert.deepEqual(preview.reply.next, {
+        ...previewArgs,
+        ...routePins,
+        stop_micro_usd: extra.stop_micro_usd ?? routePins.stop_micro_usd,
+        dry_run: false,
+        confirm,
+      });
+      for (const phrase of [
+        /qualifies: false/,
+        /never switches live routing/,
+        /Jev ceiling is unverified/,
+        /stops further calls/,
+        /GPU pod time is billed separately/,
+        /non-idempotent/,
+      ])
+        assert.match(preview.reply.summary, phrase);
+      assert.deepEqual(routePosts(calls), [estimatePost]);
+      calls.length = 0;
+    }
+    assert.deepEqual(asked, []);
+  } finally {
+    await client.close();
+  }
+});
+
+test("invalid diagnostic or spend flags never lead to a route comparison confirmation", async () => {
+  const { client, state, calls, asked } = await routeSession();
+  try {
+    for (const flags of [
+      { diagnostic_only: false },
+      { qualifies: true },
+      { spend: { ...routeEstimate.spend, baseline_ceiling_verified: true } },
+    ]) {
+      state.estimate = { ...routeEstimate, ...flags };
+      assert.ok((await manage(client, previewArgs)).isError);
+      assert.ok(
+        (
+          await read(client, {
+            ...previewArgs,
+            action: "route_comparison_estimate",
+          })
+        ).isError,
+      );
+      assert.deepEqual(routePosts(calls), [estimatePost, estimatePost]);
+      calls.length = 0;
+    }
+    assert.deepEqual(asked, []);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a paid route comparison refuses missing or altered confirmation fields before approval and HTTP", async () => {
+  const { client, calls, asked } = await routeSession();
+  try {
+    const next = (await manage(client, previewArgs)).reply.next!;
+    calls.length = 0;
+    for (const change of [
+      ...["confirm", ...Object.keys(routePins)].map((k) => ({
+        [k]: undefined,
+      })),
+      { confirm: "cf_" + "0".repeat(24) },
+      { expected_estimate_digest: "4".repeat(64) },
+      { pins: { ...routePins.pins, adapter_sha256: "4".repeat(64) } },
+      { stop_micro_usd: 1 },
+      { expected_jev: { ...routePins.expected_jev, model: "different" } },
+      { model: "mdl_" + "f".repeat(24) },
+      { graph_epoch: "0" },
+      { graph: "elsewhere" },
+    ]) {
+      const result = await manage(client, { ...next, ...change });
+      assert.equal(result.reply.error?.code, "invalid_request", result.text);
+    }
+    assert.deepEqual(calls, []);
+    assert.deepEqual(asked, []);
+  } finally {
+    await client.close();
+  }
+});
+
+test("declining the paid route comparison stops before any HTTP; approval dispatches the exact request once", async () => {
+  const { client, calls, asked, state } = await routeSession();
+  try {
+    const next = (await manage(client, previewArgs)).reply.next!;
+    calls.length = 0;
+    state.approve = false;
+    assert.equal(
+      (await manage(client, next)).reply.error?.code,
+      "approval_declined",
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(asked.length, 1);
+    for (const text of [
+      routeSource.id,
+      routeSource.version,
+      routeSource.model,
+      `stop_micro_usd: ${routePins.stop_micro_usd}`,
+      "Diagnostic only",
+      "Jev ceiling is unverified",
+      "non-idempotent",
+    ])
+      assert.ok(asked[0]!.includes(text), text);
+    state.approve = true;
+    const result = await manage(client, next);
+    assert.equal(result.isError, false, result.text);
+    assert.deepEqual(result.reply.data, routeReport);
+    assert.equal(asked.length, 2);
+    assert.deepEqual(routePosts(calls), [
+      routePost("", { ...routeSplit, ...routePins }),
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("paid route comparison never retries a lost response or 503, preserves a stale estimate 409, and refuses qualifying results", async () => {
+  const { client, calls, asked, state } = await routeSession();
+  try {
+    const next = (await manage(client, previewArgs)).reply.next!;
+    for (const status of [0, 503, 409, 200]) {
+      state.status = status;
+      state.result.qualifies = true;
+      calls.length = 0;
+      const { reply, isError } = await manage(client, next);
+      assert.ok(isError);
+      assert.deepEqual(routePosts(calls), [
+        routePost("", { ...routeSplit, ...routePins }),
+      ]);
+      if (status === 200)
+        assert.equal(reply.error?.code, "route_comparison_result_invalid");
+      else if (status === 0)
+        assert.match(reply.error?.message ?? "", /lost comparison response/);
+      else assert.equal(reply.error?.status, status);
+      if (status === 409) {
+        assert.equal(reply.error?.code, "route_comparison_estimate_changed");
+        assert.equal(reply.error?.request_id, "req_1");
+        assert.match(
+          reply.error?.message ?? "",
+          /Preview a fresh estimate.*get new approval/,
+        );
+      }
+    }
+    assert.equal(asked.length, 4);
+  } finally {
+    await client.close();
+  }
+});
 
 test("measurements reads one page at one commit and says what it left out", async () => {
   const { double, client } = await withMeasurements(INCOMPLETE);

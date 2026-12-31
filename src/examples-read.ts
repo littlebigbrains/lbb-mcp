@@ -33,6 +33,9 @@ import {
   pageSize,
   type Detail,
 } from "./examples-answer.js";
+import type { WriteBinding } from "./examples-confirm.js";
+import { classificationReport } from "./examples-diagnostics.js";
+import { routeComparisonEstimateAction } from "./examples-route-comparison.js";
 import {
   policyCheckAction,
   versionAction,
@@ -67,6 +70,8 @@ export const READ_ACTIONS = [
   "versions",
   "version",
   "policy_check",
+  "classification_report",
+  "route_comparison_estimate",
 ] as const;
 export type ReadAction = (typeof READ_ACTIONS)[number];
 
@@ -81,6 +86,12 @@ export const QUEUES = [
 
 export interface ReadArgs extends VersionReadArgs {
   action: ReadAction;
+  root_digest?: string;
+  graph_epoch?: string;
+  model?: string;
+  task?: string;
+  baseline_sha256?: string;
+  candidate_sha256?: string;
   id?: string;
   item?: string;
   queue?: (typeof QUEUES)[number];
@@ -812,6 +823,7 @@ export async function readAction(
   client: LbbClient,
   args: ReadArgs,
   scope: ConsoleScope,
+  binding: WriteBinding,
 ): Promise<Answer> {
   const ctx: ReadContext = {
     target: client,
@@ -844,6 +856,66 @@ export async function readAction(
       return versionsAction(ctx);
     case "version":
       return versionAction(ctx);
+    case "route_comparison_estimate":
+      return routeComparisonEstimateAction({ ...ctx, binding });
+    case "classification_report": {
+      const {
+        id,
+        version,
+        root_digest,
+        graph_epoch,
+        task,
+        baseline_sha256,
+        candidate_sha256,
+      } = args;
+      if (!id || !/^ds_[a-z0-9]+$/.test(id))
+        throw new BadArgument("Use the exact dataset ID", "id");
+      if (!version || !/^rel_[0-9a-f]{24}$/.test(version))
+        throw new BadArgument("Use the exact version ID", "version");
+      if (
+        !root_digest ||
+        !graph_epoch ||
+        !task ||
+        !baseline_sha256 ||
+        !candidate_sha256
+      )
+        throw new BadArgument(
+          "Pass root_digest, graph_epoch, task, baseline_sha256 and candidate_sha256.",
+          "action",
+        );
+      const result = await classificationReport(client, {
+        dataset: id,
+        release: version,
+        root_digest,
+        graph_epoch,
+        task,
+        baseline_sha256,
+        candidate_sha256,
+      });
+      if (
+        result.attribution !== "unverified" ||
+        result.promotion_eligible !== false ||
+        result.dataset !== id ||
+        result.release !== version ||
+        result.root_digest !== root_digest ||
+        result.graph_epoch !== graph_epoch ||
+        result.task !== task ||
+        result.split !== "test" ||
+        result.baseline?.sha256 !== baseline_sha256 ||
+        result.candidate?.sha256 !== candidate_sha256
+      )
+        throw new BadArgument(
+          "The diagnostic does not match the requested comparison.",
+          "version",
+        );
+      return {
+        summary:
+          "Submitted predictions only. Model attribution is unverified. Not eligible for promotion. Accuracy delta is candidate minus baseline." +
+          (result.ci_low === null ? " Too few groups for an interval." : ""),
+        data: { ...result },
+        console: consoleLinks(scope).version(id, version),
+      };
+    }
     case "policy_check":
       return policyCheckAction(ctx);
   }

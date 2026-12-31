@@ -1566,6 +1566,48 @@ test("search tools route to the embeddings and search API", async () => {
     });
     assert.equal(noModel.isError, true);
 
+    // A move onto an LBB model, its check, the revert and the end of the burn-in (Slice 2I).
+    await client.callTool({
+      name: "lbb_embeddings_manage",
+      arguments: {
+        action: "model",
+        model: "base:qwen3-embedding-0.6b",
+        provider: "lbb",
+        dim: 512,
+        availability: "on_demand",
+      },
+    });
+    assert.equal(last().method, "PUT");
+    assert.match(last().url, /\/v1\/embeddings\/model\?/);
+    assert.deepEqual(last().body, {
+      model: "base:qwen3-embedding-0.6b",
+      dim: 512,
+      provider: "lbb",
+      availability: "on_demand",
+    });
+    await client.callTool({
+      name: "lbb_embeddings_manage",
+      arguments: { action: "check", queries: ["fraud checks"], max_graded: 60 },
+    });
+    assert.equal(last().method, "POST");
+    assert.match(last().url, /\/v1\/embeddings\/model\/check\?/);
+    assert.deepEqual(last().body, {
+      queries: ["fraud checks"],
+      max_graded: 60,
+    });
+    await client.callTool({
+      name: "lbb_embeddings_manage",
+      arguments: { action: "revert" },
+    });
+    assert.equal(last().method, "POST");
+    assert.match(last().url, /\/v1\/embeddings\/model\/revert\?/);
+    await client.callTool({
+      name: "lbb_embeddings_manage",
+      arguments: { action: "finalize" },
+    });
+    assert.equal(last().method, "POST");
+    assert.match(last().url, /\/v1\/embeddings\/model\/finalize\?/);
+
     // The client repeats the name to the server.
     await client.callTool({
       name: "lbb_embeddings_delete",
@@ -2294,6 +2336,45 @@ test("lbb_model_choice reads the model choices of the workflow uses", async () =
       "GET /v1/models/choices?graph=g",
       "GET /v1/models/choices?graph=crm&workflow=products&use=extract&limit=10&cursor=mch_1",
     ],
+  );
+});
+
+test("lbb_model_choice reads the sharing of the graph's trained models and what others shared", async () => {
+  const calls: Call[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    calls.push({ input, init: init ?? {} });
+    const path = new URL(input).pathname;
+    if (path.endsWith("/shared")) return ok({ object: "list", data: [] });
+    return ok({
+      object: "list",
+      scopes_available: ["graph", "environment"],
+      data: [],
+    });
+  };
+  const client = await connect(fetch);
+
+  const shares = await client.callTool({
+    name: "lbb_model_choice",
+    arguments: { action: "shares", graph: "crm" },
+  });
+  const shared = await client.callTool({
+    name: "lbb_model_choice",
+    arguments: { action: "shared" },
+  });
+
+  assert.notEqual(shares.isError, true);
+  assert.notEqual(shared.isError, true);
+  assert.deepEqual(
+    (payload(shares).data as Schemas["ModelShareListResponse"])
+      .scopes_available,
+    ["graph", "environment"],
+  );
+  assert.deepEqual(
+    calls.map((call) => {
+      const url = new URL(call.input);
+      return `${call.init.method ?? "GET"} ${url.pathname}?${url.searchParams}`;
+    }),
+    ["GET /v1/models/shares?graph=crm", "GET /v1/models/shared?graph=g"],
   );
 });
 

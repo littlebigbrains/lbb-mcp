@@ -824,7 +824,7 @@ test("a graph made again stops the write before it asks", async () => {
 
 // ---- import and rights_draft: scope and key, and what the API cannot pin -----------
 
-test("an import is confirmed for its environment, graph, request and key, and the preview says what no pin covers", async () => {
+test("an import is confirmed for its environment, graph, request, key and full server guard", async () => {
   const double = versionsDouble();
   const a = await setup(
     undefined,
@@ -842,21 +842,29 @@ test("an import is confirmed for its environment, graph, request and key, and th
     const first = await manage(a.client, {
       action: "import",
       id: PLANS,
-      source: { kind: "files", files: ["a".repeat(64)] },
+      source: { kind: "files", files: ["a".repeat(64), "b".repeat(64)] },
     });
     assert.equal(first.isError, false, first.text);
-    assert.match(first.reply.data.unpinned, /no pin to a commit/);
-    assert.match(first.reply.data.unpinned, /replaced by the import's state/);
-    assert.match(
-      first.reply.data.unpinned,
-      /no agent gold lands on an item in test or holdout/,
-    );
+    assert.equal(first.reply.data.unpinned, undefined);
+    const { guard } = first.reply.data;
+    assert.equal(guard.mode, "confirm");
+    assert.match(guard.revisions[0], /^rv_[a-f0-9]{24}$/);
+    assert.equal(guard.revisions[1], null);
     // Another environment, key or request is another confirmation.
     for (const [client, change] of [
       [b.client, {}],
       [a.client, { idempotency_key: "another-key" }],
       [a.client, { source: { kind: "files", files: ["b".repeat(64)] } }],
       [a.client, { mapping: { drop_unmapped: true } }],
+      [a.client, { guard: { ...guard, source_digest: "d".repeat(64) } }],
+      [
+        a.client,
+        { guard: { ...guard, expected_preview_digest: "c".repeat(64) } },
+      ],
+      [
+        a.client,
+        { guard: { ...guard, revisions: [...guard.revisions].reverse() } },
+      ],
       [a.client, { graph: "other" }],
     ] as const) {
       const refused = await replay(client, first, change);
@@ -881,7 +889,7 @@ test("an import is confirmed for its environment, graph, request and key, and th
   }
 });
 
-test("a window of an import has its own preview, key and confirm, in the same environment", async () => {
+test("a confirmation cannot be applied to another window of the same import", async () => {
   const { client } = await setup();
   try {
     const first = await manage(client, {

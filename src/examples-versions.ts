@@ -261,6 +261,9 @@ export function versionView(
     name: version.name,
     dataset: version.dataset,
     state: version.state,
+    ...(version.graph_epoch != null
+      ? { graph_epoch: String(version.graph_epoch) }
+      : {}),
     ...(version.as_of_commit_seq != null
       ? { as_of_commit_seq: version.as_of_commit_seq }
       : {}),

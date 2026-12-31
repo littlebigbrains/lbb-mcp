@@ -10,7 +10,6 @@
 // annotations of an import with `via: mcp`, and refuses an agent's gold on an item that holds a
 // `test` or `holdout` split.
 import type {
-  EvalExampleWrite,
   EvalExamplesImportRequest,
   EvalExamplesImported,
   LbbClient,
@@ -35,19 +34,37 @@ import {
   requireScope,
   scopeLabel,
 } from "./examples-confirm.js";
+import {
+  type ConfirmGuard,
+  guardedImport,
+  IMPORT_ITEMS_MAX,
+  requireImportGuard,
+} from "./examples-import-guard.js";
 import { resolveDataset } from "./examples-read.js";
+import { importSample } from "./examples-views.js";
+import {
+  type ImportPage,
+  type SyntheticSource,
+  importSyntheticRoutes,
+} from "./examples-model-intake.js";
 
-/** The kinds of source the import reads. */
-export const IMPORT_KINDS = [
-  "files",
+/** Kind files takes an explicit list; the other ordinary kinds support reviewed windows. */
+export const WINDOWED_IMPORT_KINDS = [
   "archive",
   "dataset",
   "coco",
   "jsonl",
 ] as const;
+const IMPORT_KINDS = ["files", ...WINDOWED_IMPORT_KINDS] as const;
 
-/** Items one import call takes at most, as the route has it. */
-export const IMPORT_ITEMS_MAX = 500;
+interface OrdinarySource {
+  kind: (typeof IMPORT_KINDS)[number];
+  files?: string[];
+  file?: string;
+  dataset?: string;
+  offset?: number;
+  limit?: number;
+}
 
 export interface IntakeArgs {
   id?: string;
@@ -56,16 +73,12 @@ export interface IntakeArgs {
   sha256?: string;
   media?: string;
   batch?: boolean;
-  source?: {
-    kind: (typeof IMPORT_KINDS)[number];
-    files?: string[];
-    file?: string;
-    dataset?: string;
-    offset?: number;
-    limit?: number;
-  };
+  source?: OrdinarySource | SyntheticSource;
   mapping?: Record<string, unknown>;
   dry_run?: boolean;
+  guard?: ConfirmGuard;
+  expected_source_digest?: string;
+  expected_next_offset?: number;
   confirm?: string;
   idempotency_key?: string;
   detail?: string;
@@ -166,41 +179,23 @@ export async function uploadAction(ctx: IntakeCtx): Promise<Answer> {
 
 // ---- import ---------------------------------------------------------------------
 
-/** The sample of an import at the level of detail: the items as they would be saved. */
-function sampleView(sample: EvalExampleWrite[] | undefined, detail: Detail) {
-  return (sample ?? []).map((item) => {
-    if (detail === "full") return item;
-    const labels = [
-      ...new Set(
-        (item.annotations ?? [])
-          .map((annotation) =>
-            annotation.body.kind === "label"
-              ? annotation.body.label
-              : undefined,
-          )
-          .filter((label): label is string => label !== undefined),
-      ),
-    ];
-    return {
-      key: item.key,
-      status: item.status,
-      slots: (item.slots ?? []).length,
-      annotations: (item.annotations ?? []).length,
-      ...(detail === "standard"
-        ? { labels, ...(item.group ? { group: item.group } : {}) }
-        : {}),
-    };
-  });
-}
-
 /** Check the source of an import and name a dataset source by its id. */
 async function sourceOf(
   target: LbbClient,
   source: IntakeArgs["source"],
+  mapping: IntakeArgs["mapping"],
 ): Promise<NonNullable<IntakeArgs["source"]>> {
+  if (source?.kind === "synthetic_routes") {
+    if (mapping !== undefined && Object.keys(mapping).length !== 0)
+      throw new BadArgument(
+        "synthetic_routes takes no mapping or caller labels; omit mapping or pass {}.",
+        "mapping",
+      );
+    return source;
+  }
   if (!source || !IMPORT_KINDS.includes(source.kind))
     throw new BadArgument(
-      `import requires source: {kind: ${IMPORT_KINDS.join(" | ")}, ...}. The kinds query, workflow_runs and reviews are not read yet`,
+      `import requires source: {kind: ${IMPORT_KINDS.join(" | ")} | synthetic_routes, ...}. The kinds query, workflow_runs and reviews are not read yet`,
       "source",
     );
   const hex = (value: string, what: string) => {
@@ -212,27 +207,15 @@ async function sourceOf(
   };
   for (const file of source.files ?? []) hex(file, "source.files");
   if (source.file !== undefined) hex(source.file, "source.file");
-  if (
-    source.kind === "files" &&
-    (source.offset !== undefined || source.limit !== undefined)
-  )
-    throw new BadArgument(
-      "source.offset and source.limit take a window of an archive, a COCO File, a JSON Lines File or a dataset. Kind files names at most 500 Files and takes no window",
-      "source",
-    );
-  if (source.kind === "files") {
-    const count = source.files?.length ?? 0;
-    if (count < 1 || count > IMPORT_ITEMS_MAX)
-      throw new BadArgument(
-        `source.files is 1 to ${IMPORT_ITEMS_MAX} Files for kind files; import a larger set in several calls`,
-        "source",
-      );
-  }
   if (["archive", "coco", "jsonl"].includes(source.kind) && !source.file)
     throw new BadArgument(
       `source.file is required for kind ${source.kind}: the SHA-256 of the ${source.kind === "archive" ? "archive (an upload with batch true)" : source.kind === "coco" ? "COCO File" : "JSON Lines File"}`,
       "source",
     );
+  await requireImportGuard(target);
+  if (source.kind === "files") return source;
+  // The unqualified server limit is 500. Make the reviewed window explicit on both calls.
+  const window = { ...source, limit: source.limit ?? IMPORT_ITEMS_MAX };
   if (source.kind === "dataset") {
     if (!source.dataset)
       throw new BadArgument(
@@ -240,16 +223,16 @@ async function sourceOf(
         "source",
       );
     return {
-      ...source,
+      ...window,
       dataset: await resolveDataset(target, source.dataset, "source"),
     };
   }
-  return source;
+  return window;
 }
 
 function importRequest(
   id: string,
-  source: NonNullable<IntakeArgs["source"]>,
+  source: OrdinarySource,
   mapping: Record<string, unknown> | undefined,
 ): EvalExamplesImportRequest {
   return {
@@ -281,7 +264,7 @@ function importData(
       problems: imported.problems ?? [],
     },
     ...(imported.rights ? { rights: imported.rights } : {}),
-    sample: sampleView(imported.sample, detail),
+    sample: importSample(imported.sample, detail),
     ...(imported.next_offset != null
       ? { next_offset: imported.next_offset }
       : {}),
@@ -294,46 +277,116 @@ function importSummary(imported: EvalExamplesImported): string {
     c.total > c.read
       ? ` (${plural(c.read, "item")} of ${c.total.toLocaleString("en-US")} in the source)`
       : "";
-  return `${plural(c.read, "item")} read${window}: ${c.created} new, ${c.updated} replaced, ${c.unchanged} unchanged; ${plural(c.dropped_annotations, "annotation")} dropped, ${c.skipped} skipped${c.files_stored > 0 ? `, ${plural(c.files_stored, "File")} stored` : ""}.`;
+  return `${plural(c.read, "item")} read${window}: ${c.created} new, ${c.unchanged} unchanged; ${plural(c.dropped_annotations, "annotation")} dropped, ${c.skipped} skipped${c.files_stored > 0 ? `, ${plural(c.files_stored, "File")} stored` : ""}.`;
 }
-
-/**
- * What an import preview cannot promise. The route has no pin to a commit and no `expected_rev` for the
- * items it replaces, so the preview's counts are of its own moment: an item that a person or another
- * call saves before the write is replaced by the import's state. The server checks the held-out rule
- * again at the write (an agent's gold on an item in `test` or `holdout` is refused before any write),
- * so this tool cannot widen what an agent may write there.
- */
-const IMPORT_UNPINNED =
-  "This route has no pin to a commit and no revision check for the items it replaces: the counts are of the preview's moment, and an item that a person or another call saves before the write is replaced by the import's state. The server checks again at the write that no agent gold lands on an item in test or holdout.";
 
 export async function importAction(ctx: IntakeCtx): Promise<Answer> {
   const { target, args, detail } = ctx;
   const scope = requireScope(ctx.binding);
-  const source = await sourceOf(target, args.source);
-  const id = await resolveDataset(target, args.id);
-  const request = importRequest(id, source, args.mapping);
-  const bound = { dataset: id, source, mapping: args.mapping ?? null };
+  const source = await sourceOf(target, args.source, args.mapping);
   const preview = isPreview(args.dry_run);
+  const synthetic = source.kind === "synthetic_routes";
+  const ordinary = !synthetic;
+  if (
+    (!ordinary || preview) &&
+    (args.guard !== undefined || args.expected_next_offset !== undefined)
+  )
+    throw new BadArgument(
+      "Only an ordinary import confirmation takes the guard and expected_next_offset from next.",
+      "guard",
+    );
+  if (!ordinary && args.expected_source_digest !== undefined)
+    throw new BadArgument(
+      "Only ordinary imports take expected_source_digest.",
+      "expected_source_digest",
+    );
+  if (ordinary && preview && source.offset && !args.expected_source_digest)
+    throw new BadArgument(
+      "A nonzero offset needs expected_source_digest from the first reviewed window. Follow next.",
+      "expected_source_digest",
+    );
+  const id = await resolveDataset(target, args.id);
+  const send = async (
+    dry: boolean,
+    key: string,
+  ): Promise<ImportPage & { guard?: ConfirmGuard }> => {
+    if (synthetic)
+      return importSyntheticRoutes(
+        target,
+        {
+          dataset: id,
+          source,
+          mapping: args.mapping,
+          dry_run: dry,
+        },
+        key,
+        detail,
+      );
+    const request = importRequest(id, source, args.mapping);
+    const guard = dry
+      ? {
+          mode: "preview" as const,
+          expected_source_digest: args.expected_source_digest,
+        }
+      : args.guard;
+    if (!guard)
+      throw new BadArgument(
+        "Repeat the full guard from the reviewed preview.",
+        "guard",
+      );
+    const page = await guardedImport(
+      target,
+      request,
+      key,
+      guard,
+      args.expected_next_offset,
+    );
+    const { result } = page;
+    return {
+      guard: page.guard,
+      data: importData(result, detail),
+      summary: importSummary(result),
+      counts: result.counts,
+      next_offset: result.next_offset,
+    };
+  };
+  const notice = synthetic
+    ? `Recipe route/1 (seed ${source.seed}, ${source.per_route} per route) uses a fictional graph, makes no model calls and writes only todo items without gold. A person must review and label them. Confirmation does not pin the dataset.`
+    : "Only new or identical items are accepted; existing edits are never replaced. Approve each window separately.";
+  const bound = {
+    dataset: id,
+    source,
+    mapping: args.mapping ?? null,
+    expected_source_digest: args.expected_source_digest,
+  };
   const key =
     args.idempotency_key ??
     (preview ? target.idempotencyKey("datasets.import") : undefined);
   const links = consoleLinks(ctx.scope);
   const replay = { ...keep(args, detail), ...replayScope(ctx.binding) };
-  const confirmOf = (given: string) =>
+  const pinOf = (guard?: ConfirmGuard, next?: number | null) =>
+    guard ? { guard, expected_next_offset: next ?? undefined } : undefined;
+  const confirmOf = (given: string, pin: ReturnType<typeof pinOf>) =>
     confirmValue({
       action: "import",
       scope,
       graph: target.graphName,
       request: bound,
       key: given,
+      pin,
     });
-  const writeCall = (confirm: string, given: string) =>
+  const writeCall = (
+    confirm: string,
+    given: string,
+    pin: ReturnType<typeof pinOf>,
+  ) =>
     call("import", {
       id,
       source,
       mapping: args.mapping,
       dry_run: false,
+      ...pin,
+      expected_source_digest: args.expected_source_digest,
       confirm,
       idempotency_key: given,
       ...replay,
@@ -343,31 +396,32 @@ export async function importAction(ctx: IntakeCtx): Promise<Answer> {
       id,
       source: { ...source, offset },
       mapping: args.mapping,
+      // One key across windows, but a separate preview and approval for each one.
+      idempotency_key: key,
+      expected_source_digest: args.guard?.source_digest,
       dry_run: true,
       ...replay,
     });
 
   if (preview) {
-    const dry = await target.evals.examples.importExamples({
-      ...request,
-      dry_run: true,
-    });
-    const confirm = confirmOf(key!);
+    const dry = await send(true, key!);
+    const pin = pinOf(dry.guard, dry.next_offset);
+    const confirm = confirmOf(key!, pin);
     return {
-      summary: `Preview of the import into ${id}: ${importSummary(dry)} Nothing was written. An item that exists already is replaced by its new state. Show the person this preview and ask; then call import again with the next arguments.`,
+      summary: `Preview of the import into ${id}: ${dry.summary} Nothing was written. ${notice} Show the person this preview and ask; then call import again with the next arguments.`,
       data: {
-        ...importData(dry, detail),
+        ...dry.data,
         dry_run: true,
         confirm,
         idempotency_key: key,
-        unpinned: IMPORT_UNPINNED,
+        ...(synthetic ? { unpinned: notice } : { guard: dry.guard }),
       },
       counts: {
         read: dry.counts.read,
         created: dry.counts.created,
         updated: dry.counts.updated,
       },
-      next: writeCall(confirm, key!),
+      next: writeCall(confirm, key!, pin),
       console: links.dataset(id),
     };
   }
@@ -378,23 +432,31 @@ export async function importAction(ctx: IntakeCtx): Promise<Answer> {
       "import with dry_run false needs idempotency_key: the one the preview answered. The confirm value names it",
       "idempotency_key",
     );
-  requireConfirm("import", args.confirm, confirmOf(key));
-  if (ctx.approval.canAsk()) {
-    const dry = await target.evals.examples.importExamples({
-      ...request,
-      dry_run: true,
-    });
-    const asked = await ctx.approval.ask(
-      `Import ${plural(dry.counts.read, "item")} into dataset ${oneLine(id)} in ${scopeLabel(scope)}, ${graphLabel(target, args.graph)} (${dry.counts.created} new, ${dry.counts.updated} replaced, ${dry.counts.unchanged} unchanged)? An item that exists already is replaced by its new state, including one that a person saved after the preview. The annotations are saved as the source states them.`,
+  if (ordinary && !args.guard)
+    throw new BadArgument(
+      "An ordinary import write needs the full guard from its preview. Repeat next unchanged.",
+      "guard",
     );
-    if (!asked) throw declined();
+  requireConfirm(
+    "import",
+    args.confirm,
+    confirmOf(key, pinOf(args.guard, args.expected_next_offset)),
+  );
+  if (ctx.approval.canAsk()) {
+    const where = `dataset ${oneLine(id)} in ${scopeLabel(scope)}, ${graphLabel(target, args.graph)}`;
+    let question: string;
+    if (synthetic) {
+      const dry = await send(true, key);
+      question = `Import into ${where}? ${dry.summary} ${notice}`;
+    } else {
+      question = `Import the reviewed ${plural(args.guard!.revisions.length, "item")} into ${where} (preview ${args.guard!.expected_preview_digest})? ${notice}`;
+    }
+    if (!(await ctx.approval.ask(question))) throw declined();
   }
-  const done = await target.evals.examples.importExamples(request, {
-    idempotencyKey: key,
-  });
+  const done = await send(false, key);
   return {
-    summary: `Imported into ${id}: ${importSummary(done)}${done.next_offset != null ? ` The source holds more: the next call starts at ${done.next_offset}.` : ""} The annotations are tagged via mcp; a person should review them before they count as truth.`,
-    data: { ...importData(done, detail), idempotency_key: key },
+    summary: `Imported into ${id}: ${done.summary}${done.next_offset != null ? ` The source holds more: the next call starts at ${done.next_offset}.` : ""} ${synthetic ? "Review and label the todo items; no gold was generated." : "The annotations are tagged via mcp; a person should review them before they count as truth."}`,
+    data: { ...done.data, idempotency_key: key },
     counts: {
       read: done.counts.read,
       created: done.counts.created,
@@ -404,7 +466,7 @@ export async function importAction(ctx: IntakeCtx): Promise<Answer> {
     next:
       done.next_offset != null
         ? nextWindow(done.next_offset)
-        : call("items", { id, queue: "audit", ...replay }),
+        : call("items", { id, queue: synthetic ? "todo" : "audit", ...replay }),
     console: links.dataset(id),
   };
 }

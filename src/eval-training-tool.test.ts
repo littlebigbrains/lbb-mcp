@@ -227,6 +227,19 @@ test("only a trained model whose run is done is runnable", () => {
   assert.match(recipe.not_runnable_because ?? "", /model_estimate/);
 });
 
+function assertHostedTrainingDisclosure(text: string) {
+  assert.match(
+    text,
+    /authorized request to start or continue hosted GPU training/,
+  );
+  assert.match(
+    text,
+    /process selected training and validation data and any checkpoints on RunPod in the selected region/,
+  );
+  assert.match(text, /may resume in another allowed region/);
+  assert.match(text, /does not grant data rights or activate the model/);
+}
+
 test("lbb_evals model_estimate is a free quote: it sends the recipe, the datasets, the GPU and the params, and no limits", async () => {
   const { client, calls, last } = await setup(ESTIMATE);
   try {
@@ -259,16 +272,21 @@ test("lbb_evals model_estimate is a free quote: it sends the recipe, the dataset
     assert.equal(answer.data.max_eur, 10);
     assert.deepEqual(answer.data.max_cost, USD(10));
     // The figures to show, with the currency, and the lock of the price.
-    assert.deepEqual(answer.data.show_the_user, {
+    const { processing, ...figures } = answer.data.show_the_user;
+    assertHostedTrainingDisclosure(processing);
+    assert.deepEqual(figures, {
+      region: "EU-RO-1",
       duration: "about 14 min 20 s (860 s)",
       price_per_hour: "0.7134 USD per hour",
       max_cost: "10.00 USD",
       quote_locked_until: "2026-12-12T10:05:00Z",
     });
-    // The reminder: show the figures, get a yes, then model_train.
-    assert.match(answer.data.confirm, /SHOW THESE FIGURES TO THE USER/);
-    assert.match(answer.data.confirm, /explicit confirmation/);
-    assert.match(answer.data.confirm, /model_train/);
+    assert.match(
+      answer.data.confirm,
+      /Show the user the RunPod disclosure and the figures/,
+    );
+    assert.match(answer.data.confirm, /explicit confirmation of the cost/);
+    assert.match(answer.data.confirm, /model_train or model_continue/);
     assert.match(answer.data.confirm, /spends the prepaid balance/);
     assert.equal(answer.data.ignored, undefined);
     assert.equal(answer.data.ignored_note, undefined);
@@ -295,6 +313,45 @@ test("lbb_evals model_estimate is a free quote: it sends the recipe, the dataset
       "region",
     ]);
     assert.equal(calls.length, 2);
+  } finally {
+    await client.close();
+  }
+});
+
+test("examples training passes the frozen version as id for both splits, in the estimate and the run", async () => {
+  const { client, last } = await setup((path: string) =>
+    path.endsWith("/estimate") ? ESTIMATE : MODEL,
+  );
+  const version = "rel_0123456789abcdef01234567";
+  const datasets = [
+    { id: version, role: "train" },
+    { id: version, role: "val" },
+  ];
+  const args = {
+    recipe: "example-learner",
+    datasets,
+    gpu: "fake-gpu-24",
+    region: "EU-RO-1",
+  };
+  try {
+    for (const [tool, action] of [
+      ["lbb_evals", "model_estimate"],
+      ["lbb_evals_manage", "model_train"],
+    ]) {
+      const result = await client.callTool({
+        name: tool,
+        arguments: {
+          action,
+          ...args,
+          ...(action === "model_train" ? { name: "route-run" } : {}),
+        },
+      });
+      assert.notEqual(result.isError, true, JSON.stringify(result));
+      assert.deepEqual(
+        (last().body as { datasets: unknown }).datasets,
+        datasets,
+      );
+    }
   } finally {
     await client.close();
   }
@@ -528,6 +585,13 @@ test("lbb_evals_manage says that training spends the prepaid balance and asks fo
     const manage = tools.find((tool) => tool.name === "lbb_evals_manage");
     const read = tools.find((tool) => tool.name === "lbb_evals");
     const text = manage?.description ?? "";
+    const training =
+      text.split("Training (model_train and model_continue): ")[1] ?? "";
+    assertHostedTrainingDisclosure(training);
+    assert.match(
+      training,
+      /Show the user this disclosure with the cost estimate/,
+    );
     assert.match(text, /model_train \(name, recipe, datasets/);
     assert.match(text, /SPENDS PREPAID BALANCE/);
     assert.match(
@@ -1012,6 +1076,7 @@ test("box_run_estimate shows the figures to show the user, and box_run_add keeps
     assert.notEqual(estimate.isError, true, JSON.stringify(estimate));
     assert.deepEqual(last().body, { dataset: "ds_1", ...run });
     const figures = shown(payload(estimate)).data.show_the_user;
+    assert.equal(figures.processing, undefined);
     assert.equal(figures.max_cost, "10.00 USD");
     assert.equal(figures.price_per_hour, "0.7134 USD per hour");
     assert.equal(figures.duration, "about 14 min 20 s (860 s)");

@@ -221,6 +221,7 @@ export function versionsDouble(): VersionsDouble {
       "dataset_versions_pin_v1",
       "dataset_rights_v1",
       "examples_import_v1",
+      "examples_import_guard_v1",
       "file_upload_url_v1",
     ],
     epoch: 7,
@@ -260,9 +261,11 @@ export function versionsDouble(): VersionsDouble {
     }),
     importAnswer: (body: Json): Json => {
       const files: string[] = body.source.files ?? [];
-      const read = Math.min(
-        body.source.limit ?? 500,
-        body.source.kind === "files" ? files.length : 3,
+      const { offset = 0, limit = 50, ...identity } = body.source;
+      const total = body.source.kind === "files" ? files.length : 3;
+      const read = Math.min(limit, total - offset);
+      const revisions = Array.from({ length: read }, (_, i) =>
+        i === 0 ? `rv_${hex([offset, i], 24)}` : null,
       );
       return {
         object: "example_import",
@@ -270,6 +273,20 @@ export function versionsDouble(): VersionsDouble {
         dataset: body.dataset,
         dry_run: body.dry_run === true,
         state: body.dry_run === true ? "dry_run" : "done",
+        ...(body.guard?.mode === "preview"
+          ? {
+              guard: {
+                mode: "confirm",
+                source_digest: hex(identity, 64),
+                expected_preview_digest: hex(
+                  [body.dataset, body.source, revisions],
+                  64,
+                ),
+                revisions,
+              },
+            }
+          : {}),
+        next_offset: offset + limit < total ? offset + limit : undefined,
         source: { files: [], file: null, dataset: null, ...body.source },
         mapping: {
           key: { from: "file_name", strip_ext: true },
@@ -282,13 +299,14 @@ export function versionsDouble(): VersionsDouble {
           ...(body.mapping ?? {}),
         },
         counts: {
-          total: body.source.kind === "files" ? files.length : 3,
+          total,
           read,
-          created: read - 1,
-          updated: 1,
-          unchanged: 0,
+          created: Math.max(0, read - 1),
+          updated: 0,
+          unchanged: Math.min(1, read),
           dropped_annotations: 0,
-          files_stored: body.source.kind === "archive" ? read : 0,
+          files_stored:
+            !body.dry_run && body.source.kind === "archive" ? read : 0,
           skipped: 0,
         },
         unmapped_labels: [],

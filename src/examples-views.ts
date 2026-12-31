@@ -13,6 +13,7 @@ import type {
   EvalExampleAnnotation,
   EvalExampleRead,
   EvalExampleSummary,
+  EvalExampleWrite,
   EvalExamplesAgreement,
   EvalExamplesCounts,
   EvalExamplesLabel,
@@ -20,6 +21,36 @@ import type {
   EvalExamplesDataset,
 } from "@littlebigbrain/client";
 import type { Detail } from "./examples-answer.js";
+
+/** The ordinary or synthetic items as they would be saved. */
+export function importSample(
+  sample: EvalExampleWrite[] | undefined,
+  detail: Detail,
+) {
+  return (sample ?? []).map((item) => {
+    if (detail === "full") return item;
+    const labels = [
+      ...new Set(
+        (item.annotations ?? [])
+          .map((annotation) =>
+            annotation.body.kind === "label"
+              ? annotation.body.label
+              : undefined,
+          )
+          .filter((label): label is string => label !== undefined),
+      ),
+    ];
+    return {
+      key: item.key,
+      status: item.status,
+      slots: (item.slots ?? []).length,
+      annotations: (item.annotations ?? []).length,
+      ...(detail === "standard"
+        ? { labels, ...(item.group ? { group: item.group } : {}) }
+        : {}),
+    };
+  });
+}
 
 /** The profile as stored: the tool reads what it shows and ignores the rest. */
 export interface ProfileJson {
