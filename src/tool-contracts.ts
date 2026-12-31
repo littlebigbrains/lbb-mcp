@@ -902,7 +902,7 @@ export const modelDatasetSchema = z
       .min(1)
       .optional()
       .describe(
-        "A dataset of kind boxes (ds_…). model_start: any dataset of the graph. Give id or described, not both.",
+        "model_estimate, model_train: a boxes dataset (ds_…) for a boxes recipe, or a frozen examples version (rel_…) for an examples recipe. Pass the version as id, not release. model_start: any dataset of the graph. Give id or described, not both.",
       ),
     described: describedDatasetSchema
       .optional()
@@ -912,7 +912,7 @@ export const modelDatasetSchema = z
     role: z
       .enum(["train", "val"])
       .describe(
-        "train: the run trains on its items. val: the recipe validates on them. At least one dataset is train.",
+        "train: the run trains on its items. val: the recipe validates on them. At least one dataset is train. For an examples recipe the role selects the frozen split: list the same rel_ id twice to use its train and val splits. Decision calibration needs exactly one val entry.",
       ),
     weight: z
       .number()

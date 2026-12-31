@@ -167,6 +167,62 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
         properties: Record<string, { enum?: string[] }>;
       }
     ).properties.action?.enum;
+  // Only a free estimate is read-only. The paid comparison is a separate,
+  // preview-first action with a bounded stop and explicit model/artifact pins.
+  const datasets = byName.lbb_datasets;
+  const manage = byName.lbb_datasets_manage;
+  assert.ok(actionsOf(datasets.name)?.includes("route_comparison_estimate"));
+  assert.ok(!actionsOf(datasets.name)?.includes("route_comparison"));
+  assert.ok(actionsOf(manage.name)?.includes("route_comparison"));
+  assert.match(
+    datasets.description ?? "",
+    /route_comparison_estimate .*without model calls or spend/,
+  );
+  assert.match(
+    datasets.description ?? "",
+    /lbb_datasets_manage to preview and mint confirm before asking/,
+  );
+  assert.match(
+    manage.description ?? "",
+    /route_comparison .*non-idempotent paid diagnostic/,
+  );
+  assert.match(manage.description ?? "", /dry_run defaults to true/);
+  assert.match(manage.description ?? "", /Jev ceiling is unverified/);
+  assert.match(manage.description ?? "", /Repeating the run can spend again/);
+  const comparisonFields = manage.inputSchema.properties as Record<
+    string,
+    { type?: string; minimum?: number; maximum?: number; required?: string[] }
+  >;
+  for (const field of [
+    "id",
+    "version",
+    "root_digest",
+    "graph_epoch",
+    "model",
+    "expected_estimate_digest",
+    "confirm",
+  ])
+    assert.equal(comparisonFields[field]?.type, "string", field);
+  assert.ok(!("expected_preview_digest" in comparisonFields));
+  assert.match(
+    JSON.stringify(comparisonFields.guard),
+    /expected_preview_digest/,
+  );
+  assert.match(JSON.stringify(comparisonFields.source), /synthetic_routes/);
+  assert.doesNotMatch(JSON.stringify(comparisonFields.source), /"calls"/);
+  assert.equal(comparisonFields.stop_micro_usd?.type, "integer");
+  assert.equal(comparisonFields.stop_micro_usd?.minimum, 1);
+  assert.equal(comparisonFields.stop_micro_usd?.maximum, 100_000_000);
+  assert.deepEqual(comparisonFields.expected_jev?.required?.sort(), [
+    "model",
+    "provider",
+  ]);
+  assert.deepEqual(comparisonFields.pins?.required?.sort(), [
+    "adapter_sha256",
+    "base_sha256",
+    "config_sha256",
+    "model",
+  ]);
   assert.deepEqual(actionsOf("lbb_reviews"), ["list", "get", "patterns"]);
   assert.deepEqual(actionsOf("lbb_reviews_manage"), [
     "create",
@@ -430,6 +486,16 @@ test("exposes the Little Big Brain tool belt with annotations", async () => {
       "result",
     ]);
   }
+  for (const name of ["lbb_evals", "lbb_evals_manage"]) {
+    assert.match(
+      byName[name].description ?? "",
+      /frozen rel_ version as id \(not release\)/,
+    );
+    assert.match(
+      byName[name].description ?? "",
+      /train or val split|role train or val/,
+    );
+  }
   // Training spends the prepaid balance: the write tool says so, and asks for the estimate and the user's yes first.
   assert.match(
     byName.lbb_evals_manage.description ?? "",
@@ -496,7 +562,7 @@ test("pins the public MCP server identity and complete tool contract", async () 
 
   assert.equal(
     digest,
-    "b7ae42dc312c0d5042c1dbe978261865770c747561841db8000341d62cba3b1f",
+    "0042fa4d4af388de4d5a15fcb4562d1cf8647117ae1a73c9b12fcaaefe76390d",
   );
   await client.close();
 });

@@ -13,7 +13,9 @@
 // the environment the server resolved (the host's own account and environment, or the client's
 // trusted endpoint and environment; never a tool argument), the graph of the call, the action,
 // the request, and the idempotency key. A dataset version also names the commit, the graph
-// epoch and the profile revision of its preview (`version_create`), which the server checks.
+// epoch and the profile revision of its preview; an ordinary import names the complete
+// server guard and its continuation.
+// The server checks these pins on write.
 import { createHash } from "node:crypto";
 import type { LbbClient } from "@littlebigbrain/client";
 import { BadArgument, environmentOfEndpoint } from "./examples-answer.js";
@@ -69,7 +71,7 @@ export interface ConfirmBinding {
   request: object;
   /** The idempotency key the write sends. The preview names it and the write must repeat it. */
   key: string;
-  /** The state a preview read and the server checks (`version_create`). */
+  /** The state a preview read and the server checks (dataset version or reviewed import window). */
   pin?: object;
 }
 

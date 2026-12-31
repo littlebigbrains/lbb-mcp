@@ -92,6 +92,11 @@ export class BadArgument extends ToolError {
  * status and the request id of the error stay as the server sent them.
  */
 export function unavailableText(error: LbbError): string | undefined {
+  if (
+    error.status === 409 &&
+    error.code === "route_comparison_estimate_changed"
+  )
+    return `${error.message} Preview a fresh estimate with lbb_datasets_manage route_comparison (dry_run true) and get new approval; do not retry the old confirmation.`;
   if (error.code === "release_head_moved")
     return `No dataset version was made: nothing was bound, queued or written. The dataset or its profile changed after the preview, or the idempotency_key already froze another state (a key names one version; use a new key for a new preview). ${error.message}. Preview again, show the person the new numbers, and use the new next arguments; the old confirm value does not apply.`;
   if (error.code === "graph_epoch_changed")

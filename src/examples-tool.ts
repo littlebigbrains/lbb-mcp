@@ -24,7 +24,14 @@ import {
   manageAction,
   type ManageArgs,
 } from "./examples-manage.js";
-import { IMPORT_KINDS } from "./examples-intake.js";
+import { WINDOWED_IMPORT_KINDS } from "./examples-intake.js";
+import {
+  confirmGuard,
+  importDigest,
+  IMPORT_ITEMS_MAX,
+} from "./examples-import-guard.js";
+import { syntheticRoutesSource } from "./examples-model-intake.js";
+import { comparisonManageFields } from "./examples-route-comparison.js";
 import { RIGHTS_ACTIONS } from "./examples-versions.js";
 import { type WriteApproval, writeBinding } from "./examples-confirm.js";
 import {
@@ -62,9 +69,9 @@ async function respond(
 const ARGUMENT_RULES =
   "Arguments are flat. No argument of an action is named action, graph or detail. id is a dataset's id (ds_…) or its exact name; item is an item's key or its id (ex_…). detail is compact (default: one line of JSON of about 2,000 characters, no gold geometry and no judgment id), standard (adds the selector types: polyline, point, box) or full (adds geometry, judgment ids and derived_from). A list takes limit and cursor and answers next_cursor. Every answer is {summary, data, counts, truncated, next, console}: next holds the exact arguments of the call to make next, and console is a full URL to show the user (not for guide and find). data.labels, data.policy, data.rights, data.dropped, data.excluded and data.test_only are never cut at any detail. A result over 80,000 characters is cut, long strings first, and truncated and next.detail say so. An error is {error: {type, code, message, param, request_id, doc_url, status, details?}}; details holds the reasons of a refusal. While the server's setting for datasets of labelled items is off every action answers 409 examples_not_enabled, and a server of an older version has no routes for these datasets and answers 404 not_found; both answers say in plain words that nothing was read or written, and retrying does not help: tell the person.";
 
-const READ_DESCRIPTION = `Read datasets of labelled items: small sets of named slots (an image, a page, a text, a pair of answers) with labels on them, under a task profile that names the labels, the raters and the tasks. People label the items in the console; an agent reads progress and saves items. The writes are in lbb_datasets_manage, deletes in lbb_datasets_delete. The kinds values and boxes are read in lbb_evals. ${ARGUMENT_RULES} Start with guide: the loop in six lines and the next call. find lists candidate sources (Files by type, box and values datasets) with a rights hint. It reads at most 600 Files a call, and its counts are for those Files: while data.more_files is true, call find again with cursor set to data.next_cursor (next holds that call) and add the counts up; the datasets are in the first answer only. datasets lists the graph's datasets (datasets of labelled items, and datasets of the kinds boxes and values, read only), dataset reads one: profile summary, the whole label list, tasks, raters, the queues, agreement per judged answer and a rights summary. items lists a dataset's items (status, split, label, queue todo, disagree, proposals, uncertain or audit, resolved): ids, keys, status, annotation counts; a split is the one set on the live item. item reads one item: slots (Files as names and sizes), annotations and judgments by detail, the adjudication and its rev; as_of_commit_seq reads it as that commit left it; history true lists the commits that changed it, newest first. queue gives the count of a queue, its first items and the label-page link. profile reads the profile; full adds the whole JSON. measurements sums one measurement of the profile (dataset lists the ids in data.measurements) over the completed gold of the live dataset: count, length, area or the sum of a property, in groups by the keys the profile names. Each group has its value, items and annotations. The unit is the profile's calibration unit; a profile without one measures in px and px2, and px is never added to a real unit. Items that are not done are never measured. data.account counts every item and gold shape left out (no calibration, an open save, a scale that cannot be applied), and data.complete is false when any was: never give a total as complete when it is not. Every page is read at one commit (commit_seq): follow next. A sum over values in two units is refused (measurement_units_mixed). export with format measurements_csv answers the groups as CSV text in data.csv when they fit one answer; when they do not, it says so and sends nothing cut. Every text cell of the CSV is guarded against formula injection. A server of an older version answers capability_missing and nothing is read. versions lists the dataset's dataset versions (frozen copies of the dataset: its items with their labels, the splits, the profile and the rights decisions), newest first; a version that is queued, building or failed is not listed, so read it by id. version reads one by id (rel_ and 24 hex characters) or exact name: its state, counts by split, the leak check, and, never cut, the rights result of each checked use (policy), the items kept for tests only because a do not train mark covers them (test_only) and the items left out (excluded), each with the node, policy, rule and sentence that decided. The check for near-duplicate images is incomplete while the Files have no fingerprints; the answer says so. policy_check (rights_action, and one of item or version, or neither for the whole dataset; processor, region, purpose and date name where the use happens) answers permit, deny or partial with the policies and rules that decided and the first 20 denied items (data.rights, never cut); it changes nothing. Data trains unless a do not train mark covers it, or covers a File it derives from. These actions need the server's examples setting on for the environment and a server that has dataset versions (capabilities dataset_versions_v1 and dataset_rights_v1).`;
+const READ_DESCRIPTION = `Read datasets of labelled items: small sets of named slots (an image, a page, a text, a pair of answers) with labels on them, under a task profile that names the labels, the raters and the tasks. People label the items in the console; an agent reads progress and saves items. The writes are in lbb_datasets_manage, deletes in lbb_datasets_delete. The kinds values and boxes are read in lbb_evals. ${ARGUMENT_RULES} Start with guide: the loop in six lines and the next call. find lists candidate sources (Files by type, box and values datasets) with a rights hint. It reads at most 600 Files a call, and its counts are for those Files: while data.more_files is true, call find again with cursor set to data.next_cursor (next holds that call) and add the counts up; the datasets are in the first answer only. datasets lists the graph's datasets (datasets of labelled items, and datasets of the kinds boxes and values, read only), dataset reads one: profile summary, the whole label list, tasks, raters, the queues, agreement per judged answer and a rights summary. items lists a dataset's items (status, split, label, queue todo, disagree, proposals, uncertain or audit, resolved): ids, keys, status, annotation counts; a split is the one set on the live item. item reads one item: slots (Files as names and sizes), annotations and judgments by detail, the adjudication and its rev; as_of_commit_seq reads it as that commit left it; history true lists the commits that changed it, newest first. queue gives the count of a queue, its first items and the label-page link. profile reads the profile; full adds the whole JSON. measurements sums one measurement of the profile (dataset lists the ids in data.measurements) over the completed gold of the live dataset: count, length, area or the sum of a property, in groups by the keys the profile names. Each group has its value, items and annotations. The unit is the profile's calibration unit; a profile without one measures in px and px2, and px is never added to a real unit. Items that are not done are never measured. data.account counts every item and gold shape left out (no calibration, an open save, a scale that cannot be applied), and data.complete is false when any was: never give a total as complete when it is not. Every page is read at one commit (commit_seq): follow next. A sum over values in two units is refused (measurement_units_mixed). export with format measurements_csv answers the groups as CSV text in data.csv when they fit one answer; when they do not, it says so and sends nothing cut. Every text cell of the CSV is guarded against formula injection. A server of an older version answers capability_missing and nothing is read. versions lists the dataset's dataset versions (frozen copies of the dataset: its items with their labels, the splits, the profile and the rights decisions), newest first; a version that is queued, building or failed is not listed, so read it by id. version reads one by id (rel_ and 24 hex characters) or exact name: its state, counts by split, the leak check, and, never cut, the rights result of each checked use (policy), the items kept for tests only because a do not train mark covers them (test_only) and the items left out (excluded), each with the node, policy, rule and sentence that decided. The check for near-duplicate images is incomplete while the Files have no fingerprints; the answer says so. classification_report requires exact id and version IDs, root_digest, graph_epoch as decimal text, task, baseline_sha256 and candidate_sha256. Compares two uploaded Files on a frozen classification test. Never infer model identity or promote from this diagnostic. route_comparison_estimate (examples_route_comparison_v1) estimates a frozen Jev vs trained route model comparison without model calls or spend. Pass exact id (ds_), version (rel_), root_digest, graph_epoch (decimal text) and model (mdl_). Diagnostic only, never qualifying or switching live routing. Follow next in lbb_datasets_manage to preview and mint confirm before asking the person. policy_check (rights_action, and one of item or version, or neither for the whole dataset; processor, region, purpose and date name where the use happens) answers permit, deny or partial with the policies and rules that decided and the first 20 denied items (data.rights, never cut); it changes nothing. Check for a do not train mark on the item or a File it derives from. These actions need the server's examples setting on for the environment and a server that has dataset versions (capabilities dataset_versions_v1 and dataset_rights_v1).`;
 
-const MANAGE_DESCRIPTION = `Write datasets of labelled items: make a dataset, change its profile, bring items in, save items, ask people to label, settle disagreements, freeze a dataset version, mark data do not train. The reads are in lbb_datasets. ${ARGUMENT_RULES} datasets_create makes a dataset from template (a template name, for example vision.measure or pref.pairs) or profile (a task profile of at most 64 labels), with origin (where the data came from: ${ORIGINS.join(", ")}; default upload), and answers the dataset and its label-page link. profile_update replaces the profile against expected_rev (the profile revision you read; another value is 409 example_rev_mismatch); a label keeps its code by name, and a change that would invalidate saved annotations is 409 profile_in_use with counts. items_save saves 1 to ${ITEMS_PER_SAVE} items in one commit; each item is its whole state (an annotation it leaves out is removed), holds in properties the properties of the item itself that the profile declares on the item, and takes expected_rev, the rev you read, so a change by a person in the console is not overwritten (409 example_rev_mismatch). Every annotation you write is tagged via mcp; an agent write on an item in test or holdout is refused (example_invalid, agent_write_on_held_out); a refusal lists every reason in details and writes nothing. People confirm what becomes truth: do not treat your own labels as gold without a person. review_request (id, queue, raters, blind) answers one console link per rater; blind follows the profile. adjudicate (id, item, optionally pick = judgment ids, read with item detail=full) runs the dataset's rule now, or settles the undecided annotations with an owner pick. Writes send an idempotency key (yours in idempotency_key, or one the tool makes) and echo it; the same key again changes nothing. version_create (id, name; optional split_rule, rights_actions, context, refuse_near_duplicates, near_duplicate_bits, near_duplicate_text) freezes the dataset as a dataset version: exactly the state its preview read, or none. The preview answers data.snapshot (as_of_commit_seq, graph_epoch, profile_rev, each a decimal string) and next, whose arguments (expected_commit_seq, expected_graph_epoch, expected_profile_rev, confirm, idempotency_key) the write repeats unchanged; the server makes the version only if the dataset is still at that commit and the graph is the same one (409 release_head_moved or graph_epoch_changed: nothing was written; preview again). It never previews a later state and creates it. A retry of the same call, with the same key and pin, answers the version the first call queued even after the dataset changed. A server without the capability dataset_versions_pin_v1 is refused, in the preview too. It is built in the background and stays queued until a model workflow process runs on the server: tell the person if it does not leave queued. upload (name, bytes, sha256, media, batch) answers a signed URL, valid 15 minutes, to which the agent sends one File's exact bytes with a PUT from where the File is. The tool sends no bytes. The URL is a credential: do not paste it anywhere. batch true takes an archive (.tar or .tar.zst). import (id, source {kind files | archive | dataset | coco | jsonl, files, file, dataset, offset, limit}, mapping) brings items in, at most 500 a call: offset and limit take a window of a larger source, and the answer's next_offset says where the next call starts. An item that exists already is replaced by its new state, and the annotations are tagged via mcp. rights_draft (id, effect prohibit, rights_action, node dataset or file:<sha256>, constraints, evidence) marks data with a do not train style mark, which applies at once to the node and everything derived from it. No tool action takes a mark away. version_create, import and rights_draft take two calls: dry_run is true unless the call says false, so the first call previews and writes nothing. Show the person the preview, and after a yes repeat the call with dry_run false, the confirm value and the idempotency_key of that preview. The confirm value names the environment the server resolved (never an argument), the graph, the request and the key: a request, key, graph or environment that differs has another confirm and is refused before anything is sent. Where the client can ask, the tool also asks the person. import and rights_draft have no pin to a commit on the server: their previews say so in data.unpinned, and the write is not tied to the state of the dataset at the preview (an import replaces an item that a person saved in between). Tell the person this when it matters. No action makes or signs a grant: widening rights is for an admin in the console, and a hosted environment cannot prove an admin yet. Delete with lbb_datasets_delete. These actions need the server's examples setting on for the environment, and a server with the capabilities dataset_versions_v1 and dataset_rights_v1 (versions and rights), dataset_versions_pin_v1 (version_create), examples_import_v1 (import) and file_upload_url_v1 (upload).`;
+const MANAGE_DESCRIPTION = `Write datasets of labelled items: make a dataset, change its profile, bring items in, save items, ask people to label, settle disagreements, freeze a dataset version, mark data do not train. The reads are in lbb_datasets. ${ARGUMENT_RULES} datasets_create makes a dataset from template (a template name, for example vision.measure or pref.pairs) or profile (a task profile of at most 64 labels), with origin (where the data came from: ${ORIGINS.join(", ")}; default upload), and answers the dataset and its label-page link. profile_update replaces the profile against expected_rev (the profile revision you read; another value is 409 example_rev_mismatch); a label keeps its code by name, and a change that would invalidate saved annotations is 409 profile_in_use with counts. items_save saves 1 to ${ITEMS_PER_SAVE} items in one commit; each item is its whole state (an annotation it leaves out is removed), holds in properties the properties of the item itself that the profile declares on the item, and takes expected_rev, the rev you read, so a change by a person in the console is not overwritten (409 example_rev_mismatch). Every annotation you write is tagged via mcp; an agent write on an item in test or holdout is refused (example_invalid, agent_write_on_held_out); a refusal lists every reason in details and writes nothing. People confirm what becomes truth: do not treat your own labels as gold without a person. review_request (id, queue, raters, blind) answers one console link per rater; blind follows the profile. adjudicate (id, item, optionally pick = judgment ids, read with item detail=full) runs the dataset's rule now, or settles the undecided annotations with an owner pick. Except for route_comparison, writes send an idempotency key (yours in idempotency_key, or one the tool makes) and echo it; the same key again changes nothing. route_comparison (examples_route_comparison_v1) is a non-idempotent paid diagnostic on an exact frozen dataset id, version, root_digest, graph_epoch and model. Preview first (dry_run defaults to true): no model calls or spend. Show the person the estimate and stop_micro_usd; the Jev ceiling is unverified, further dispatch stops but the final bill is not capped. GPU pod time may be billed separately. Only after approval repeat next unchanged with dry_run false, confirm, expected_estimate_digest, stop_micro_usd, expected_jev and pins. Repeating the run can spend again. Never qualifies a model or switches live routing. On 409 route_comparison_estimate_changed get a fresh preview and approval. version_create (id, name; optional split_rule, rights_actions, context, refuse_near_duplicates, near_duplicate_bits, near_duplicate_text) freezes the dataset as a dataset version: exactly the state its preview read, or none. The preview answers data.snapshot (as_of_commit_seq, graph_epoch, profile_rev, each a decimal string) and next, whose arguments (expected_commit_seq, expected_graph_epoch, expected_profile_rev, confirm, idempotency_key) the write repeats unchanged; the server makes the version only if the dataset is still at that commit and the graph is the same one (409 release_head_moved or graph_epoch_changed: nothing was written; preview again). It never previews a later state and creates it. A retry of the same call, with the same key and pin, answers the version the first call queued even after the dataset changed. A server without the capability dataset_versions_pin_v1 is refused, in the preview too. It is built in the background and stays queued until a model workflow process runs on the server: tell the person if it does not leave queued. upload (name, bytes, sha256, media, batch) answers a signed URL, valid 15 minutes, to which the agent sends one File's exact bytes with a PUT from where the File is. The tool sends no bytes. The URL is a credential: do not paste it anywhere. batch true takes an archive (.tar or .tar.zst). import (id, source, mapping) brings items in. Files, archive, dataset, coco and jsonl require examples_import_guard_v1. Each preview covers at most 50 items, new or identical only. Repeat next unchanged as the same caller: its guard pins the source, mapped window and ordered target revisions. A files list has no offset or limit; split larger lists yourself. For other sources follow next after each write: a nonzero offset needs the first source_digest as expected_source_digest. Get approval for each window. On 409 import_preview_changed stop, preview with a fresh key and get new approval; earlier windows remain. For a lost response retry the original confirmation unchanged. synthetic_routes takes only seed (uint32) and per_route (1–8) on a text.route dataset with origin synthetic. It generates todo items in explicit groups from a fictional graph, with state and instructions text for six route labels. No graph input, supplied labels, model calls, model charge or gold: ask people to review and label the items. Omit mapping or give {}. All imports send via mcp. rights_draft (id, effect prohibit, rights_action, node dataset or file:<sha256>, constraints, evidence) marks data with a do not train style mark, which applies at once to the node and everything derived from it. No tool action takes a mark away. version_create, import and rights_draft take two calls: dry_run is true unless the call says false, so the first call previews and writes nothing. Show the person the preview, and after a yes repeat the call with dry_run false, the confirm value and the idempotency_key of that preview. The confirm value names the environment the server resolved (never an argument), the graph, the request and the key: a request, key, graph or environment that differs has another confirm and is refused before anything is sent. Where the client can ask, the tool also asks the person. synthetic_routes and rights_draft have no pin to a commit on the server: their previews say so in data.unpinned. Tell the person this when it matters. No action makes or signs a grant: widening rights is for an admin in the console, and a hosted environment cannot prove an admin yet. Delete with lbb_datasets_delete. These actions need the server's examples setting on for the environment, and a server with the capabilities dataset_versions_v1 and dataset_rights_v1 (versions and rights), dataset_versions_pin_v1 (version_create), examples_import_v1 (import) and file_upload_url_v1 (upload).`;
 
 const DELETE_DESCRIPTION = (approval: string) =>
   `Delete a dataset of labelled items by id. The dataset leaves the list; its facts stay in the graph's history until the graph is deleted. The server reads the dataset first, so the question names it and its item count. ${approval}`;
@@ -191,7 +198,7 @@ export function registerExamplesTools(
           .string()
           .optional()
           .describe(
-            "dataset, items, item, queue, profile, measurements, export, versions, version, policy_check: the dataset's id (ds_…) or exact name.",
+            "classification_report and route_comparison_estimate require the exact dataset ID (ds_…). Other dataset reads accept an ID or exact name.",
           ),
         item: z
           .string()
@@ -201,8 +208,31 @@ export function registerExamplesTools(
           .string()
           .optional()
           .describe(
-            "version, policy_check: a dataset version's id (rel_ and 24 hex characters) or its exact name.",
+            "classification_report and route_comparison_estimate require the exact version ID (rel_ and 24 lower-case hex characters). version and policy_check also accept an exact name.",
           ),
+        root_digest: z
+          .string()
+          .regex(/^blake3:[0-9a-f]{64}$/)
+          .optional(),
+        graph_epoch: z
+          .string()
+          .regex(/^(0|[1-9][0-9]*)$/)
+          .optional(),
+        model: z
+          .string()
+          .optional()
+          .describe(
+            "route_comparison_estimate: exact trained route model ID (mdl_ and 24 lower-case hex characters).",
+          ),
+        task: z.string().min(1).optional(),
+        baseline_sha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
+        candidate_sha256: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
         rights_action: z
           .enum(RIGHTS_ACTIONS)
           .optional()
@@ -320,6 +350,7 @@ export function registerExamplesTools(
           scoped(client, args.graph),
           args as ReadArgs,
           consoleScope(client, args.graph, options),
+          writeBinding(client, options),
         ),
       ),
   );
@@ -330,11 +361,12 @@ export function registerExamplesTools(
       description: MANAGE_DESCRIPTION,
       inputSchema: {
         action: z.enum(MANAGE_ACTIONS),
+        ...comparisonManageFields,
         id: z
           .string()
           .optional()
           .describe(
-            "profile_update, items_save, review_request, adjudicate, version_create, rights_draft, import: the dataset's id (ds_…) or exact name.",
+            "route_comparison requires the exact dataset ID (ds_…). profile_update, items_save, review_request, adjudicate, version_create, rights_draft and import also accept an exact name.",
           ),
         name: z
           .string()
@@ -346,7 +378,7 @@ export function registerExamplesTools(
           .string()
           .optional()
           .describe(
-            "datasets_create: a template name, for example vision.measure or pref.pairs.",
+            "datasets_create: a template name, for example vision.measure, pref.pairs or text.route (use origin synthetic for synthetic_routes).",
           ),
         profile: jsonObjectSchema
           .optional()
@@ -494,65 +526,105 @@ export function registerExamplesTools(
             "upload: true for an archive (.tar or .tar.zst) that an import turns into Files and items.",
           ),
         source: z
-          .object({
-            kind: z.enum(IMPORT_KINDS),
-            files: z
-              .array(z.string())
-              .max(500)
-              .optional()
-              .describe(
-                "files: the SHA-256 of each File (1 to 500). coco: the Files the images are looked up in.",
-              ),
-            file: z
-              .string()
-              .optional()
-              .describe(
-                "archive, coco, jsonl: the SHA-256 of the archive, the COCO File or the JSON Lines File.",
-              ),
-            dataset: z
-              .string()
-              .optional()
-              .describe(
-                "dataset: the id or exact name of a boxes or values dataset.",
-              ),
-            offset: z
-              .number()
-              .int()
-              .nonnegative()
-              .optional()
-              .describe(
-                "archive, coco, jsonl, dataset: the first item of the source this call takes (default 0).",
-              ),
-            limit: z
-              .number()
-              .int()
-              .min(1)
-              .max(500)
-              .optional()
-              .describe(
-                "archive, coco, jsonl, dataset: the most items this call takes (default 500).",
-              ),
-          })
+          .discriminatedUnion("kind", [
+            syntheticRoutesSource,
+            z.strictObject(
+              {
+                kind: z.literal("files"),
+                files: z
+                  .array(z.string())
+                  .min(1)
+                  .max(
+                    IMPORT_ITEMS_MAX,
+                    "Kind files takes at most 50 Files; split a larger list and preview and approve each list separately.",
+                  )
+                  .describe(
+                    "The SHA-256 of each File. Kind files takes no offset or limit.",
+                  ),
+              },
+              {
+                error:
+                  "Kind files takes only files (1 to 50 SHA-256 values), with no offset or limit.",
+              },
+            ),
+            z.strictObject({
+              kind: z.enum(WINDOWED_IMPORT_KINDS),
+              files: z
+                .array(z.string())
+                .max(500)
+                .optional()
+                .describe(
+                  "coco: the Files the images are looked up in; pagination requires every image basename to be covered.",
+                ),
+              file: z
+                .string()
+                .optional()
+                .describe(
+                  "archive, coco, jsonl: the SHA-256 of the archive, the COCO File or the JSON Lines File.",
+                ),
+              dataset: z
+                .string()
+                .optional()
+                .describe(
+                  "dataset: the id or exact name of a boxes or values dataset.",
+                ),
+              offset: z
+                .number()
+                .int()
+                .nonnegative()
+                .optional()
+                .describe(
+                  "archive, coco, jsonl, dataset: the first item of the source this call takes (default 0).",
+                ),
+              limit: z
+                .number()
+                .int()
+                .min(1)
+                .max(IMPORT_ITEMS_MAX)
+                .optional()
+                .describe(
+                  "archive, coco, jsonl, dataset: items per reviewed window (1 to 50, default 50).",
+                ),
+            }),
+          ])
           .optional()
           .describe(
-            "import: where the items come from. The kinds query, workflow_runs and reviews are not read yet.",
+            "import: ordinary sources or review-only synthetic_routes. The kinds query, workflow_runs and reviews are not read yet.",
           ),
         mapping: jsonObjectSchema
           .optional()
           .describe(
-            'import: how the source becomes items: {key (a source field, or {from: "file_name", strip_ext: true}), slots (slot name to a source field or "file"), labels (source label to profile label), drop_unmapped, group, independence, as: "gold"}. A source label the profile lacks is refused unless drop_unmapped is true.',
+            'import: synthetic_routes accepts only {} or no mapping. For ordinary sources: {key (a source field, or {from: "file_name", strip_ext: true}), slots (slot name to a source field or "file"), labels (source label to profile label), drop_unmapped, group, independence, as: "gold"}. A source label the profile lacks is refused unless drop_unmapped is true.',
           ),
         dry_run: z
           .boolean()
           .optional()
           .describe(
-            "version_create, import, rights_draft: true (the default) previews and writes nothing. false writes, and needs confirm.",
+            "version_create, import, rights_draft, route_comparison: true (the default) previews without writing or spending. false executes, and needs confirm.",
           ),
         confirm: z
           .string()
           .optional()
           .describe(
-            "version_create, import, rights_draft with dry_run false: the confirm value that the preview of this exact request answered. It names the environment, graph, request and idempotency_key (and, for version_create, the pin).",
+            "route_comparison with dry_run false: the bound token from the preview, naming the exact estimate digest, model pins and stop. version_create, import, rights_draft with dry_run false: the confirm value that the preview of this exact request answered. It names the environment, graph, request and idempotency_key and, for version_create and guarded imports, the pin.",
+          ),
+        guard: confirmGuard
+          .optional()
+          .describe(
+            "Ordinary import with dry_run false: the complete guard from the reviewed preview, including its ordered revisions (null means absent). Repeat next unchanged.",
+          ),
+        expected_source_digest: importDigest
+          .optional()
+          .describe(
+            "Ordinary import continuation: the first window's source_digest, required for a nonzero offset. Keep it on confirmation.",
+          ),
+        expected_next_offset: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "Ordinary import confirmation: the continuation offset if the preview returned one. Repeat next unchanged; this does not select the current window.",
           ),
         expected_commit_seq: z
           .string()
@@ -584,7 +656,7 @@ export function registerExamplesTools(
           .max(255)
           .optional()
           .describe(
-            "A write: your key; the same key again changes nothing. Default: one the tool makes. Always echoed. The preview of version_create, import and rights_draft makes one and names it; the write must repeat it (the confirm value names it).",
+            "Not for route_comparison (repeating it can spend again). Other writes: your key; the same key again changes nothing. Default: one the tool makes. Always echoed. The preview of version_create, import and rights_draft makes one and names it; the write must repeat it (the confirm value names it).",
           ),
         detail: detailSchema,
         ...graphScope,

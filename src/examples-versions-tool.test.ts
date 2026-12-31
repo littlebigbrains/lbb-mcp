@@ -140,11 +140,12 @@ test("versions lists the visible dataset versions, newest first, and says what i
     const made = await writeOf(client, first);
     assert.equal(made.isError, false, made.text);
     // A first read makes it visible in the double.
-    await read(client, {
+    const visible = await read(client, {
       action: "version",
       id: PLANS,
       version: made.reply.data.id,
     });
+    assert.equal(visible.reply.data.graph_epoch, String(double.epoch));
     const list = await read(client, { action: "versions", id: PLANS });
     assert.equal(list.isError, false, list.text);
     assert.equal(list.reply.data.versions.length, 1);
@@ -1013,6 +1014,8 @@ test("import previews by default: counts, the sample as it would be saved, the r
     assert.equal(sent[0]!.body.dry_run, true);
     assert.equal(sent[0]!.body.via, "mcp");
     assert.deepEqual(sent[0]!.body.source, FILES_SOURCE);
+    assert.deepEqual(sent[0]!.body.guard, { mode: "preview" });
+    assert.equal(sent[0]!.key, preview.reply.data.idempotency_key);
     assert.equal(double.imports.length, 0);
     const { data } = preview.reply;
     assert.equal(data.state, "dry_run");
@@ -1024,7 +1027,7 @@ test("import previews by default: counts, the sample as it would be saved, the r
         data.counts.updated,
         data.counts.total,
       ],
-      [2, 1, 1, 2],
+      [2, 1, 0, 2],
     );
     assert.deepEqual(data.rights, {
       origin: "upload",
@@ -1045,17 +1048,15 @@ test("import previews by default: counts, the sample as it would be saved, the r
     assert.match(data.confirm, /^cf_[0-9a-f]{24}$/);
     assert.match(
       preview.reply.summary,
-      /^Preview of the import into ds_[0-9a-z]+: 2 items read: 1 new, 1 replaced, 0 unchanged/,
+      /^Preview of the import into ds_[0-9a-z]+: 2 items read: 1 new, 1 unchanged/,
     );
-    assert.match(
-      preview.reply.summary,
-      /An item that exists already is replaced by its new state/,
-    );
+    assert.match(preview.reply.summary, /existing edits are never replaced/);
     assert.deepEqual(preview.reply.next, {
       action: "import",
       id: PLANS,
       source: FILES_SOURCE,
       dry_run: false,
+      guard: data.guard,
       confirm: data.confirm,
       idempotency_key: data.idempotency_key,
     });
@@ -1097,11 +1098,11 @@ test("the import writes with the confirm of its preview, tagged via mcp, and say
     );
     assert.equal(double.imports.length, 1);
     assert.equal(double.imports[0]!.via, "mcp");
+    assert.deepEqual(double.imports[0]!.guard, preview.reply.data.guard);
     assert.deepEqual(double.imports[0]!.mapping, { labels: { pipe: "Flow" } });
     assert.equal(
-      double.seen.find(
-        (s) => s.method === "POST" && s.body?.dry_run === undefined,
-      )!.key,
+      double.seen.find((s) => s.method === "POST" && s.body?.dry_run === false)!
+        .key,
       preview.reply.data.idempotency_key,
     );
     assert.match(done.reply.summary, /^Imported into ds_/);
@@ -1119,47 +1120,285 @@ test("the import writes with the confirm of its preview, tagged via mcp, and say
   }
 });
 
-test("a source of more than one call takes a window, and the answer says where the next call starts", async () => {
+test("ordinary windows carry the first source digest and key into a separate preview and confirmation", async () => {
   const { client, double } = await setup();
   try {
-    double.importAnswer = ((inner) => (body: any) => ({
-      ...inner(body),
-      counts: {
-        ...inner(body).counts,
-        total: 1200,
-        read: 500,
-        created: 500,
-        updated: 0,
-      },
-      next_offset: body.source.offset === 500 ? undefined : 500,
-      problems: ["entry x.png leaves the archive"],
-    }))(double.importAnswer);
+    const source = { kind: "archive", file: SHA, limit: 2 };
     const preview = await manage(client, {
       action: "import",
       id: PLANS,
-      source: { kind: "archive", file: SHA, offset: 0, limit: 500 },
+      source,
     });
     assert.equal(preview.isError, false, preview.text);
-    assert.equal(preview.reply.data.next_offset, 500);
-    assert.deepEqual(preview.reply.data.dropped.problems, [
-      "entry x.png leaves the archive",
-    ]);
-    assert.match(
-      preview.reply.summary,
-      /500 items read \(500 items of 1,200 in the source\)/,
-    );
+    assert.equal(preview.reply.next!.expected_next_offset, 2);
+    const { source_digest } = preview.reply.data.guard;
+    for (const change of [
+      { expected_next_offset: undefined },
+      { expected_next_offset: 1 },
+    ]) {
+      const tampered = await manage(client, {
+        ...preview.reply.next!,
+        ...change,
+      });
+      assert.equal(tampered.reply.error?.param, "confirm");
+    }
     const done = await manage(client, preview.reply.next!);
     assert.equal(done.isError, false, done.text);
     assert.match(
       done.reply.summary,
-      /The source holds more: the next call starts at 500/,
+      /The source holds more: the next call starts at 2/,
     );
     assert.deepEqual(done.reply.next, {
       action: "import",
       id: PLANS,
-      source: { kind: "archive", file: SHA, offset: 500, limit: 500 },
+      source: { ...source, offset: 2 },
+      expected_source_digest: source_digest,
+      idempotency_key: preview.reply.data.idempotency_key,
       dry_run: true,
     });
+    const missing = await manage(client, {
+      ...done.reply.next!,
+      expected_source_digest: undefined,
+    });
+    assert.equal(missing.reply.error?.param, "expected_source_digest");
+    const second = await manage(client, done.reply.next!);
+    assert.equal(second.isError, false, second.text);
+    assert.deepEqual(double.seen.at(-1)!.body.guard, {
+      mode: "preview",
+      expected_source_digest: source_digest,
+    });
+    assert.equal(second.reply.next!.expected_source_digest, source_digest);
+    assert.notEqual(second.reply.next!.confirm, preview.reply.next!.confirm);
+    assert.equal(second.reply.next!.guard.source_digest, source_digest);
+    const changed = await manage(client, {
+      ...second.reply.next!,
+      expected_source_digest: SHA_B,
+    });
+    assert.equal(changed.reply.error?.param, "confirm");
+    const last = await manage(client, second.reply.next!);
+    assert.equal(last.isError, false, last.text);
+    assert.equal(last.reply.next!.action, "items");
+    const posts = double.seen.filter(
+      (s) => s.path === "/v1/evals/examples/import",
+    );
+    assert.deepEqual(
+      posts.map((s) => s.body.guard.mode),
+      ["preview", "confirm", "preview", "confirm"],
+    );
+    assert.ok(posts.every((s) => s.key === preview.reply.data.idempotency_key));
+  } finally {
+    await client.close();
+  }
+});
+
+test("the 50-row cap permits a full File list and does not cap a COCO lookup list at 50", async () => {
+  const { client, double } = await setup();
+  const files = Array.from({ length: 51 }, (_, i) =>
+    i.toString(16).padStart(64, "0"),
+  );
+  try {
+    const first = await manage(client, {
+      action: "import",
+      id: PLANS,
+      source: { kind: "files", files: files.slice(0, 50) },
+    });
+    assert.equal(first.isError, false, first.text);
+    assert.equal(first.reply.next!.guard.revisions.length, 50);
+    assert.deepEqual(double.seen.at(-1)!.body.source, {
+      kind: "files",
+      files: files.slice(0, 50),
+    });
+
+    // Skipped entries advance the source offset, but have no mapped target revision.
+    const inner = double.importAnswer;
+    double.importAnswer = (body) => {
+      const r = inner(body);
+      if (r.guard) r.guard.revisions = [];
+      return {
+        ...r,
+        counts: {
+          ...r.counts,
+          read: 0,
+          total: 51,
+          created: 0,
+          unchanged: 0,
+          skipped: 50,
+        },
+        sample: [],
+        next_offset: 50,
+      };
+    };
+    const coco = await manage(client, {
+      action: "import",
+      id: PLANS,
+      source: { kind: "coco", file: SHA, files },
+    });
+    assert.equal(coco.isError, false, coco.text);
+    assert.deepEqual(coco.reply.next!.guard.revisions, []);
+    assert.equal(coco.reply.next!.source.limit, 50);
+    const receipt = await manage(client, coco.reply.next!);
+    assert.equal(receipt.isError, false, receipt.text);
+    assert.equal(receipt.reply.next!.source.offset, 50);
+    assert.equal(
+      receipt.reply.next!.expected_source_digest,
+      coco.reply.next!.guard.source_digest,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("ordinary imports require guard support on both calls, with no legacy write or preview", async () => {
+  const { client, double } = await setup();
+  const args = { action: "import", id: PLANS, source: FILES_SOURCE };
+  try {
+    const first = await manage(client, args);
+    assert.equal(first.isError, false, first.text);
+    const missing = await manage(client, {
+      ...first.reply.next!,
+      guard: undefined,
+    });
+    assert.equal(missing.reply.error?.param, "guard");
+    double.capabilities = double.capabilities.filter(
+      (c) => c !== "examples_import_guard_v1",
+    );
+    for (const attempt of [args, first.reply.next!]) {
+      const denied = await manage(client, attempt);
+      assert.equal(denied.reply.error?.code, "capability_missing");
+      assert.match(denied.reply.error!.message, /examples_import_guard_v1/);
+    }
+    assert.equal(
+      double.seen.filter((s) => s.path === "/v1/evals/examples/import").length,
+      1,
+    );
+    assert.equal(double.imports.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("ordinary previews reject malformed or mismatched guards, counts, source and continuation", async () => {
+  const { client, double } = await setup();
+  const inner = double.importAnswer;
+  try {
+    const corruptions: Array<(r: Record<string, any>) => object> = [
+      () => ({ guard: undefined }),
+      ...[
+        { mode: "preview" },
+        { source_digest: undefined },
+        { expected_preview_digest: "bad" },
+        { revisions: [true, null] },
+        { revisions: [] },
+        { revisions: Array(51).fill(null) },
+        { extra: 1 },
+      ].map((change) => (r: Record<string, any>) => ({
+        guard: { ...r.guard, ...change },
+      })),
+      () => ({ dataset: "wrong" }),
+      () => ({ state: "done" }),
+      () => ({ dry_run: false }),
+      (r) => ({
+        source: { ...r.source, files: [...r.source.files].reverse() },
+      }),
+      (r) => ({ mapping: { ...r.mapping, labels: {} } }),
+      () => ({ next_offset: 2 }),
+      (r) => ({ counts: { ...r.counts, read: 51 } }),
+      (r) => ({ counts: { ...r.counts, updated: 1 } }),
+    ];
+    for (const corrupt of corruptions) {
+      double.importAnswer = (body) => {
+        const r = inner(body);
+        return { ...r, ...corrupt(r) };
+      };
+      const result = await manage(client, {
+        action: "import",
+        id: PLANS,
+        source: FILES_SOURCE,
+        mapping: { labels: { pipe: "Flow" } },
+      });
+      assert.equal(
+        result.reply.error?.code,
+        "invalid_import_response",
+        String(corrupt),
+      );
+      assert.equal(result.reply.next, undefined);
+    }
+    double.importAnswer = inner;
+    const wrongSource = await manage(client, {
+      action: "import",
+      id: PLANS,
+      source: { kind: "jsonl", file: SHA, offset: 1 },
+      expected_source_digest: SHA_B,
+    });
+    assert.equal(wrongSource.reply.error?.code, "invalid_import_response");
+    assert.equal(double.imports.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("an ordinary conflict does not trigger reapproval or an unguarded retry", async () => {
+  const { client, double } = await setup();
+  try {
+    const path = "/v1/evals/examples/import";
+    const first = await manage(client, {
+      action: "import",
+      id: PLANS,
+      source: { kind: "jsonl", file: SHA },
+    });
+    assert.equal(first.isError, false, first.text);
+    assert.equal(first.reply.next!.source.limit, 50);
+    double.refuse.set(`POST ${path}`, {
+      status: 409,
+      error: {
+        code: "import_preview_changed",
+        type: "conflict_error",
+        message: "window changed",
+      },
+    });
+    const conflict = await manage(client, first.reply.next!);
+    assert.equal(conflict.reply.error?.code, "import_preview_changed");
+    assert.match(
+      conflict.reply.error!.message,
+      /new key and ask for approval again/,
+    );
+    assert.equal(conflict.reply.next, undefined);
+    assert.deepEqual(
+      double.seen.filter((s) => s.path === path).map((s) => s.body.guard.mode),
+      ["preview", "confirm"],
+    );
+    assert.equal(double.imports.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a malformed write receipt cannot start a different continuation; retry sends the identical confirmation", async () => {
+  const { client, double } = await setup();
+  const inner = double.importAnswer;
+  try {
+    const first = await manage(client, {
+      action: "import",
+      id: PLANS,
+      source: { kind: "archive", file: SHA, limit: 2 },
+    });
+    double.importAnswer = (body) => {
+      const r = inner(body);
+      r.counts.total = 2;
+      delete r.next_offset;
+      return r;
+    };
+    const bad = await manage(client, first.reply.next!);
+    assert.equal(bad.reply.error?.code, "invalid_import_response");
+    assert.equal(bad.reply.next, undefined);
+    double.importAnswer = inner;
+    const receipt = await manage(client, first.reply.next!);
+    assert.equal(receipt.isError, false, receipt.text);
+    const sent = double.seen.filter(
+      (s) => s.path === "/v1/evals/examples/import",
+    );
+    assert.deepEqual(sent[2], sent[1]);
+    assert.equal(receipt.reply.next!.dry_run, true);
   } finally {
     await client.close();
   }
@@ -1177,12 +1416,7 @@ test("a dataset source is named by id, and a bad source is refused before sendin
     assert.equal(copy.isError, true);
     assert.equal(copy.reply.error?.param, "source");
     for (const [source, text] of [
-      [{ kind: "files" }, /source.files is 1 to 500 Files/],
       [{ kind: "files", files: ["xyz"] }, /64 lower-case hex characters/],
-      [
-        { kind: "files", files: [SHA], offset: 1 },
-        /Kind files names at most 500 Files and takes no window/,
-      ],
       [{ kind: "archive" }, /source.file is required for kind archive/],
       [{ kind: "coco" }, /source.file is required for kind coco/],
       [{ kind: "dataset" }, /source.dataset is required/],
@@ -1191,6 +1425,20 @@ test("a dataset source is named by id, and a bad source is refused before sendin
       assert.equal(bad.isError, true, JSON.stringify(source));
       assert.equal(bad.reply.error?.param, "source");
       assert.match(bad.reply.error!.message, text);
+    }
+    for (const [source, message] of [
+      [{ kind: "files" }, /files/],
+      [{ kind: "files", files: Array(51).fill(SHA) }, /split a larger list/],
+      [{ kind: "files", files: [SHA], offset: 0 }, /no offset or limit/],
+      [{ kind: "files", files: [SHA], limit: 1 }, /no offset or limit/],
+      [{ kind: "jsonl", file: SHA, limit: 51 }, /50/],
+    ] as const) {
+      const denied = await client.callTool({
+        name: "lbb_datasets_manage",
+        arguments: { action: "import", id: PLANS, source },
+      });
+      assert.equal(denied.isError, true);
+      assert.match(JSON.stringify(denied.content), message);
     }
     const noSource = await manage(client, { action: "import", id: PLANS });
     assert.equal(noSource.reply.error?.param, "source");
@@ -1259,7 +1507,7 @@ test("an unmapped label or a gold write on a held-out item is the server's refus
   }
 });
 
-test("import asks the person with the numbers of a fresh preview where the client can", async () => {
+test("import asks about the reviewed window without fetching a fresh preview", async () => {
   const questions: string[] = [];
   const { client, double } = await setup(undefined, (params) => {
     questions.push(params.message);
@@ -1276,9 +1524,194 @@ test("import asks the person with the numbers of a fresh preview where the clien
     assert.equal(done.isError, false, done.text);
     assert.match(
       questions[0]!,
-      /^Import 2 items into dataset ds_[0-9a-z]+ in the server at h, graph "g" \(1 new, 1 replaced, 0 unchanged\)\?/,
+      /^Import the reviewed 2 items into dataset ds_[0-9a-z]+ in the server at h, graph "g" \(preview [a-f0-9]{64}\)\?/,
     );
     assert.equal(double.imports.length, 1);
+    assert.deepEqual(
+      double.seen
+        .filter((s) => s.path === "/v1/evals/examples/import")
+        .map((s) => s.body.guard.mode),
+      ["preview", "confirm"],
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("synthetic routes: a seeded preview and confirmation retain the key, show review-only samples and point to todo", async () => {
+  let allow = false;
+  const { client, double } = await setup(undefined, () =>
+    allow
+      ? { action: "accept", content: { confirm: true } }
+      : { action: "decline" },
+  );
+  const source = { kind: "synthetic_routes", seed: 0xffffffff, per_route: 8 };
+  const generation = {
+    recipe: "route/1",
+    model_calls: 0,
+    review_required: true,
+  };
+  const rights = { origin: "synthetic", trainable_by_default: true };
+  const sample = Array.from({ length: 6 }, (_, i) => ({
+    key: `route-${i}`,
+    status: "todo",
+    independence: `group-${i}`,
+    slots: [
+      { name: "state", text: "A fictional graph" },
+      { name: "instructions", text: "Pick a route" },
+    ],
+    annotations: [],
+  }));
+  double.importAnswer = (body) => ({
+    object: "example_import",
+    id: "imp_synthetic",
+    dataset: PLANS,
+    state: body.dry_run ? "dry_run" : "done",
+    source,
+    generation,
+    rights,
+    mapping: {},
+    counts: { total: 48, read: 48, created: 48, updated: 0, unchanged: 0 },
+    sample,
+  });
+  try {
+    const args = {
+      action: "import",
+      id: PLANS,
+      source,
+      detail: "full",
+      mapping: {},
+    };
+    const noPreview = await manage(client, { ...args, dry_run: false });
+    assert.equal(noPreview.reply.error?.param, "confirm");
+    const preview = await manage(client, args);
+    assert.equal(preview.isError, false, preview.text);
+    assert.deepEqual(preview.reply.data.sample, sample);
+    assert.deepEqual(preview.reply.data.generation, generation);
+    assert.deepEqual(preview.reply.data.mapping, {});
+    assert.deepEqual(preview.reply.data.rights, rights);
+    assert.match(preview.reply.summary, /no model calls.*without gold/);
+    const next = preview.reply.next!;
+    const otherSeed = await manage(client, {
+      ...next,
+      source: { ...source, seed: 0 },
+    });
+    assert.equal(otherSeed.reply.error?.param, "confirm");
+    const refused = await client.callTool({
+      name: "lbb_datasets_manage",
+      arguments: next,
+    });
+    assert.equal(refused.isError, true);
+    assert.equal(double.imports.length, 0);
+    allow = true;
+    const done = await manage(client, next);
+    assert.equal(done.isError, false, done.text);
+    assert.deepEqual(done.reply.next, {
+      action: "items",
+      id: PLANS,
+      queue: "todo",
+      detail: "full",
+    });
+    const sent = double.seen.filter(
+      (s) => s.path === "/v1/evals/examples/import",
+    );
+    assert.deepEqual(
+      sent.map((s) => s.body.dry_run),
+      [true, true, true, false],
+    );
+    assert.ok(sent.every((s) => s.key === next.idempotency_key));
+    assert.deepEqual(sent.at(-1)!.body, {
+      dataset: PLANS,
+      source,
+      mapping: {},
+      dry_run: false,
+      via: "mcp",
+    });
+  } finally {
+    await client.close();
+  }
+});
+
+test("an ordinary reply cannot confirm synthetic route generation", async () => {
+  const { client, double } = await setup();
+  try {
+    const preview = await manage(client, {
+      action: "import",
+      id: PLANS,
+      source: { kind: "synthetic_routes", seed: 0, per_route: 1 },
+    });
+    assert.equal(preview.isError, true);
+    assert.equal(preview.reply.next, undefined);
+    assert.equal(double.imports.length, 0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("synthetic_routes rejects cross-source inputs and out-of-bounds requests without an import", async () => {
+  const { client, double } = await setup();
+  const routes = { kind: "synthetic_routes", seed: 0, per_route: 1 };
+  try {
+    for (const fields of [
+      { source: { kind: "unknown" } },
+      { source: routes, expected_source_digest: SHA },
+      { source: { ...routes, seed: -1 } },
+      { source: { ...routes, seed: 2 ** 32 } },
+      { source: { ...routes, seed: 0.5 } },
+      { source: { ...routes, per_route: 0 } },
+      { source: { ...routes, per_route: 9 } },
+      { source: { ...routes, graph: "g" } },
+      { source: { ...routes, labels: [] } },
+      { source: routes, mapping: { labels: {} } },
+    ]) {
+      const r = await client.callTool({
+        name: "lbb_datasets_manage",
+        arguments: { action: "import", id: PLANS, ...fields },
+      });
+      assert.equal(r.isError, true, JSON.stringify(fields));
+    }
+    assert.equal(
+      double.seen.filter((s) => s.path === "/v1/evals/examples/import").length,
+      0,
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("an unavailable generator is distinguished from the examples gate", async () => {
+  const { client, double } = await setup();
+  const path = "POST /v1/evals/examples/import";
+  const args = {
+    action: "import",
+    id: PLANS,
+    source: { kind: "synthetic_routes", seed: 0, per_route: 1 },
+  };
+  try {
+    double.refuse.set(path, {
+      status: 400,
+      error: {
+        code: "import_source_unsupported",
+        message: "not read by this server",
+        param: "source",
+        request_id: "req_gate",
+      },
+    });
+    const gated = await manage(client, args);
+    assert.equal(gated.reply.error?.code, "import_source_unsupported");
+    assert.equal(gated.reply.error?.status, 400);
+    assert.match(
+      gated.reply.error!.message,
+      /does not support the synthetic_routes/,
+    );
+    assert.match(gated.text, /req_gate/);
+    assert.equal(gated.reply.next, undefined);
+    double.refuse.delete(path);
+    double.enabled = false;
+    const off = await manage(client, args);
+    assert.equal(off.reply.error?.code, "examples_not_enabled");
+    assert.match(off.reply.error!.message, /LBB_EXAMPLES_DATASETS/);
+    assert.equal(double.imports.length, 0);
   } finally {
     await client.close();
   }

@@ -437,7 +437,7 @@ function trainingDatasets(
 ): Schemas["EvalModelDatasetRequest"][] {
   if (datasets.some((dataset) => dataset.release || dataset.rows !== undefined))
     throw new Error(
-      `${action} takes datasets as {id, role, weight?}: release and rows are for model_start`,
+      `${action} takes datasets as {id, role, weight?}: release and rows are for model_start. For an examples recipe pass the frozen rel_ version as id and select its split with role train or val`,
     );
   return datasets.map(({ id, role, weight, described }) => {
     if (described !== undefined || id === undefined)
@@ -598,6 +598,10 @@ function modelView(
   };
 }
 
+// Keep this visible in full at compact detail (300 characters).
+export const HOSTED_TRAINING_DISCLOSURE =
+  "An authorized request to start or continue hosted GPU training tells LBB to process selected training and validation data and any checkpoints on RunPod in the selected region. If a pod is lost, the run may resume in another allowed region. This does not grant data rights or activate the model.";
+
 /** The figures to show: its own short fields, as the compact detail cuts a string at 300 characters. */
 const ESTIMATE_NOTE =
   "show_the_user is in the currency of the account's balance (EUR with VAT, or USD before tax). max_cost is the most a run with the default limits charges and holds back. The quote holds its price until quote_locked_until. An estimate writes nothing and reserves nothing.";
@@ -717,9 +721,13 @@ export function boxRunAction(
           ).filter((field) => args[field] !== undefined);
           return {
             ...estimate,
-            show_the_user: estimateFigures(estimate),
+            show_the_user: {
+              ...estimateFigures(estimate),
+              region: args.region,
+              processing: HOSTED_TRAINING_DISCLOSURE,
+            },
             confirm:
-              "SHOW THESE FIGURES TO THE USER and get their explicit confirmation before you call lbb_evals_manage model_train: it spends the prepaid balance.",
+              "Show the user the RunPod disclosure and the figures. Get their explicit confirmation of the cost before calling lbb_evals_manage model_train or model_continue: either action spends the prepaid balance.",
             ...(ignored.length
               ? {
                   ignored,

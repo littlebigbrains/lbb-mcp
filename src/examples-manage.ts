@@ -1,5 +1,6 @@
 // The write actions of `lbb_datasets_manage` (design 9.3), bound to the
-// routes of datasets of labelled items. A write sends an idempotency key (yours, or one the tool makes)
+// routes of datasets of labelled items. Except for the non-idempotent paid route
+// comparison, a write sends an idempotency key (yours, or one the tool makes)
 // and echoes it. Only actions with a server route are in the tool.
 import type {
   EvalExampleAdjudicateRequest,
@@ -38,6 +39,10 @@ import {
   type VersionWriteArgs,
 } from "./examples-versions.js";
 import {
+  type ComparisonArgs,
+  routeComparisonAction,
+} from "./examples-route-comparison.js";
+import {
   adjudicationView,
   labelRows,
   profileOf,
@@ -56,6 +61,7 @@ export const MANAGE_ACTIONS = [
   "rights_draft",
   "upload",
   "import",
+  "route_comparison",
 ] as const;
 export type ManageAction = (typeof MANAGE_ACTIONS)[number];
 
@@ -72,7 +78,8 @@ export const ORIGINS = [
 /** Items one `items_save` call holds at most, as the route has it. */
 export const ITEMS_PER_SAVE = 50;
 
-export interface ManageArgs extends VersionWriteArgs, IntakeArgs {
+export interface ManageArgs
+  extends VersionWriteArgs, IntakeArgs, ComparisonArgs {
   action: ManageAction;
   id?: string;
   name?: string;
@@ -385,5 +392,7 @@ export async function manageAction(
       return uploadAction({ ...ctx, approval, binding });
     case "import":
       return importAction({ ...ctx, approval, binding });
+    case "route_comparison":
+      return routeComparisonAction({ ...ctx, approval, binding });
   }
 }
